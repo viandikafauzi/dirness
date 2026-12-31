@@ -12,6 +12,7 @@ import { TurnRunner } from "../loop/run-turn.ts";
 import type { ApprovalAsk } from "../tools/approvals.ts";
 import type { ApprovalDecision } from "../types.ts";
 import type { CliIo } from "./io.ts";
+import { reviewProviderFor, secretValuesFor } from "./runtime.ts";
 
 export interface ParsedRun {
   session: string;
@@ -83,6 +84,10 @@ export interface OneShotOptions {
   out: (line: string) => void;
   err: (line: string) => void;
   signal?: AbortSignal;
+  /** Provider for the combined review when review.provider is set. */
+  reviewProvider?: Provider;
+  /** Resolved secret values refused in memory/skill writes. */
+  secretValues?: string[];
 }
 
 /** Run one turn on `cli:<session>` and print the final text. */
@@ -93,6 +98,7 @@ export async function runOneShot(options: OneShotOptions): Promise<number> {
     model: options.config.agent.model,
     provider: options.config.agent.provider,
   });
+  const signal = options.signal ?? new AbortController().signal;
   const runner = new TurnRunner({
     db: options.db,
     config: options.config,
@@ -100,17 +106,22 @@ export async function runOneShot(options: OneShotOptions): Promise<number> {
     logger: options.logger,
     provider: options.provider,
     ask: options.ask,
+    secretValues: options.secretValues,
+    reviewProvider: options.reviewProvider,
   });
   const result = await runner.run({
     sessionId: session.id,
     text: options.prompt,
-    signal: options.signal ?? new AbortController().signal,
+    signal,
   });
   if (result.text !== "") options.out(result.text);
   if (result.stopReason === "error" || result.stopReason === "aborted") {
     if (result.error !== undefined) options.err(`dirness: ${result.error}`);
     return 1;
   }
+  // Run the combined review after the reply is printed; the one-shot process
+  // must wait for it or the review would be lost on exit.
+  await runner.reviewIfDue(session.id, signal);
   return 0;
 }
 
@@ -139,6 +150,7 @@ export async function cmdRun(argv: string[], io: CliIo = {}): Promise<number> {
     try {
       const provider = createProviderForAgent(loaded.config, store);
       const logger = createLogger({ level: loaded.config.log.level });
+      const reviewProvider = reviewProviderFor(loaded.config, store, provider, logger);
       return await runOneShot({
         db,
         config: loaded.config,
@@ -151,6 +163,8 @@ export async function cmdRun(argv: string[], io: CliIo = {}): Promise<number> {
         prompt: parsed.value.prompt,
         out,
         err,
+        reviewProvider,
+        secretValues: secretValuesFor(loaded.config, store),
       });
     } finally {
       closeDatabase(db);

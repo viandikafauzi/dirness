@@ -26,6 +26,7 @@ export interface TestHarness {
 export interface HarnessOptions {
   configText?: string;
   ask?: ApprovalAsk;
+  secretValues?: string[];
 }
 
 export async function makeHarness(options: HarnessOptions = {}): Promise<TestHarness> {
@@ -45,7 +46,15 @@ export async function makeHarness(options: HarnessOptions = {}): Promise<TestHar
     },
   });
   const ask: ApprovalAsk = options.ask ?? (async () => "allow_once");
-  const runner = new TurnRunner({ db, config, paths, logger, provider, ask });
+  const runner = new TurnRunner({
+    db,
+    config,
+    paths,
+    logger,
+    provider,
+    ask,
+    secretValues: options.secretValues,
+  });
   return {
     tmp,
     home: tmp.dir,

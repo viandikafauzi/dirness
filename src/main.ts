@@ -1,5 +1,6 @@
 import { runDoctor } from "./cli/doctor.ts";
 import type { CliIo } from "./cli/io.ts";
+import { cmdMemory } from "./cli/memory.ts";
 import { cmdRun } from "./cli/run.ts";
 import { cmdSkills } from "./cli/skills.ts";
 import { VERSION } from "./version.ts";
@@ -14,6 +15,7 @@ commands:
   chat                  minimal line REPL over the same loop
   doctor [--network]    check config, secrets, directories, database
   skills list|show <name>
+  memory show
   sessions list|delete <id>
   grants list|revoke <key|all>
 
@@ -52,6 +54,8 @@ export async function runCli(argv: string[], options: CliIo = {}): Promise<numbe
       return cmdRun(rest, { env, out, err });
     case "skills":
       return cmdSkills(rest, { env, out, err });
+    case "memory":
+      return cmdMemory(rest, { env, out, err });
     case "serve":
     case "chat":
     case "sessions":

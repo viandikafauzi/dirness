@@ -37,13 +37,13 @@ export interface ProviderFactoryOptions {
   retry?: RetryPolicyOptions;
 }
 
-/** Resolve the agent's provider profile into a retrying Provider. */
-export function createProviderForAgent(
+/** Resolve a named provider profile into a retrying Provider. */
+export function createProviderForProfile(
   config: Config,
   secrets: SecretStore,
+  profileName: string,
   options: ProviderFactoryOptions = {},
 ): Provider {
-  const profileName = config.agent.provider;
   const profile = config.providers[profileName];
   if (profile === undefined) {
     throw new ProviderError(
@@ -63,4 +63,13 @@ export function createProviderForAgent(
     apiKey = value;
   }
   return withRetry(factory(profile, apiKey), options.retry);
+}
+
+/** Resolve the agent's provider profile into a retrying Provider. */
+export function createProviderForAgent(
+  config: Config,
+  secrets: SecretStore,
+  options: ProviderFactoryOptions = {},
+): Provider {
+  return createProviderForProfile(config, secrets, config.agent.provider, options);
 }

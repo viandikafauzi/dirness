@@ -8,9 +8,11 @@ import type { Db } from "../platform/sqlite.ts";
 import type { Provider, StreamRequest } from "../providers/types.ts";
 import { appendMessage, getSession } from "../sessions/store.ts";
 import { insertUsageRows, recordUsageRows, type UsageRecord } from "../sessions/usage.ts";
+import { MemoryStore, renderMemoryContext } from "../memory/files.ts";
 import { SkillDeltaLog } from "../skills/deltas.ts";
 import { renderSkillsBlock, SkillLibrary } from "../skills/store.ts";
 import { applySkillUsageEvents, SkillUsageTracker } from "../skills/usage.ts";
+import { runCombinedReview, type ReviewOutcome } from "../skills/review.ts";
 import { prepareRequest, compactSession } from "./compact.ts";
 import { estimateRequestTokens, TokenScale } from "./tokens.ts";
 import { ApprovalGate, type ApprovalAsk } from "../tools/approvals.ts";
@@ -43,6 +45,8 @@ export interface TurnRunnerOptions {
   tools?: Tool[];
   /** Resolved secret values refused in skill/memory content (phase 4+). */
   secretValues?: string[];
+  /** Provider used when review.provider names another profile; defaults to `provider`. */
+  reviewProvider?: Provider;
   clock?: () => number;
   newId?: (prefix?: string) => string;
 }
@@ -52,6 +56,8 @@ export interface RunTurnInput {
   text: string;
   signal: AbortSignal;
   emit?: TurnEventSink;
+  /** Force the combined review due after this turn (/learn). */
+  forceReview?: boolean;
 }
 
 export interface TurnUsage {
@@ -77,6 +83,7 @@ export class TurnRunner {
   readonly reads: ReadTracker;
   readonly systemPrompt: string;
   readonly skills: SkillLibrary;
+  readonly memory: MemoryStore;
   readonly skillDeltas: SkillDeltaLog;
   readonly skillUsage: SkillUsageTracker;
   private readonly db: Db;
@@ -88,6 +95,11 @@ export class TurnRunner {
   private readonly makeId: (prefix?: string) => string;
   private readonly tokenScale = new TokenScale();
   private readonly secretValues: string[];
+  private readonly reviewProvider: Provider;
+  private readonly reviewModel: string;
+  private readonly reviewProviderName: string;
+  private readonly reviewCounters = new Map<string, number>();
+  private readonly reviewForced = new Set<string>();
 
   constructor(options: TurnRunnerOptions) {
     this.db = options.db;
@@ -98,6 +110,11 @@ export class TurnRunner {
     this.clock = options.clock ?? nowMs;
     this.makeId = options.newId ?? newId;
     this.secretValues = options.secretValues ?? [];
+    this.memory = new MemoryStore({
+      memoryDir: options.paths.memoryDir,
+      maxCharsMemory: options.config.memory.max_chars_memory,
+      maxCharsUser: options.config.memory.max_chars_user,
+    });
     this.skills = new SkillLibrary({
       skillsDir: options.paths.skillsDir,
       maxDescriptionChars: options.config.skills.description_max_chars,
@@ -110,6 +127,12 @@ export class TurnRunner {
     this.registry = createToolRegistry(
       options.tools ??
         createCoreTools(options.config, {
+          memory: {
+            store: this.memory,
+            db: options.db,
+            timezone: options.config.agent.timezone,
+            secretValues: this.secretValues,
+          },
           skills: skillsEnabled
             ? {
                 library: this.skills,
@@ -128,10 +151,18 @@ export class TurnRunner {
       newId: this.makeId,
     });
     this.reads = new ReadTracker();
+    this.reviewProvider = options.reviewProvider ?? options.provider;
+    this.reviewModel =
+      options.config.review.model.trim() !== "" ? options.config.review.model.trim() : options.config.agent.model;
+    this.reviewProviderName =
+      options.config.review.provider.trim() !== ""
+        ? options.config.review.provider.trim()
+        : options.config.agent.provider;
     this.systemPrompt = buildSystemPrompt({
       workspace: options.paths.workspaceDir,
       home: options.paths.home,
       skillsBlock: skillsEnabled ? renderSkillsBlock(this.skills.list()) : undefined,
+      memoryEnabled: true,
     });
   }
 
@@ -154,10 +185,15 @@ export class TurnRunner {
     const signal = input.signal;
     const turnId = this.makeId("turn");
     this.skillUsage.beginTurn();
+    if (input.forceReview === true) this.reviewForced.add(session.id);
 
-    const userMessage: UserMessage = { role: "user", text: input.text, ts: this.clock() };
+    const contextParts: string[] = [];
+    const memoryContext = renderMemoryContext(this.memory.snapshot());
+    if (memoryContext !== null) contextParts.push(memoryContext);
     const deltaNote = this.skillDeltas.pendingFor(session.id);
-    if (deltaNote !== null) userMessage.context = deltaNote;
+    if (deltaNote !== null) contextParts.push(deltaNote);
+    const userMessage: UserMessage = { role: "user", text: input.text, ts: this.clock() };
+    if (contextParts.length > 0) userMessage.context = contextParts.join("\n\n");
     appendMessage(this.db, session.id, userMessage);
     emit({ type: "turn_start", turnId, sessionId: session.id });
 
@@ -242,6 +278,7 @@ export class TurnRunner {
       if (assistant.stopReason === "error" || assistant.stopReason === "aborted") break;
       const calls = assistant.toolCalls;
       if (calls.length === 0) break;
+      this.reviewCounters.set(session.id, (this.reviewCounters.get(session.id) ?? 0) + 1);
 
       if (assistant.stopReason === "length") {
         for (const call of calls) {
@@ -313,6 +350,7 @@ export class TurnRunner {
           });
         }
         const isError = result.isError === true;
+        if (call.name === "skill_manage" && !isError) this.reviewCounters.set(session.id, 0);
         appendMessage(this.db, session.id, {
           role: "toolResult",
           toolCallId: call.id,
@@ -385,5 +423,41 @@ export class TurnRunner {
       return `compacted ${outcome.summarizedEntries ?? 0} entries into a summary (kept ${outcome.keptEntries ?? 0})`;
     }
     return `nothing to compact: ${outcome.reason}`;
+  }
+
+  /**
+   * Run the combined post-turn review when the per-session tool-iteration
+   * counter reached the threshold (or the turn forced it). Called by the
+   * interface after the reply is delivered; resets the counter either way.
+   */
+  async reviewIfDue(
+    sessionId: string,
+    signal: AbortSignal,
+    options: { force?: boolean } = {},
+  ): Promise<ReviewOutcome | null> {
+    const session = getSession(this.db, sessionId);
+    if (session === undefined) return null;
+    const counter = this.reviewCounters.get(sessionId) ?? 0;
+    const forced = options.force === true || this.reviewForced.has(sessionId);
+    const due = forced || (this.config.review.enabled && counter >= this.config.review.after_tool_iterations);
+    if (!due) return null;
+    this.reviewForced.delete(sessionId);
+    const outcome = await runCombinedReview({
+      db: this.db,
+      session,
+      config: this.config,
+      provider: this.reviewProvider,
+      reviewModel: this.reviewModel,
+      reviewProviderName: this.reviewProviderName,
+      skills: this.skills,
+      memory: this.memory,
+      deltas: this.skillDeltas,
+      secretValues: this.secretValues,
+      logger: this.logger,
+      signal,
+      clock: this.clock,
+    });
+    this.reviewCounters.set(sessionId, 0);
+    return outcome;
   }
 }

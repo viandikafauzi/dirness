@@ -12,8 +12,10 @@ import type {
 export interface SystemPromptInput {
   workspace: string;
   home: string;
-  /** Rendered `## Skills` section (phase 4); empty for now. */
+  /** Rendered `## Skills` section (phase 4); omitted when skills are disabled. */
   skillsBlock?: string;
+  /** Adds the memory tool rule line (phase 5). */
+  memoryEnabled?: boolean;
 }
 
 /** The frozen base system prompt (SPEC 10.1). No memory, date, or clock. */
@@ -34,6 +36,11 @@ export function buildSystemPrompt(input: SystemPromptInput): string {
       ...(input.skillsBlock !== undefined
         ? [
             "- Create and fix skills with skill_manage. The skill list below is the index; read a skill before following or patching it.",
+          ]
+        : []),
+      ...(input.memoryEnabled === true
+        ? [
+            "- Use memory for durable facts about Dika and the environment; memory search finds past messages. Memory writes are visible on your next message, not this turn.",
           ]
         : []),
       "- Do not claim work you did not run; report command failures honestly.",
