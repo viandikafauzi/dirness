@@ -12,9 +12,6 @@ Written to be executed, not browsed. Follow it literally; Dika reviews the diff.
 
 ## Hard gates
 
-- Never commit or push without Dika saying so in this session. When he says `commit is approved`
-  (or `commit and push`), run `git add -A && COMMIT_APPROVED=1 git commit -m "feat(phase-N): ..."`.
-  One commit per phase. Push only when asked.
 - Never write a secret value into a committed file (config, docs, tests, logs, commit message).
   Secrets live in `~/.dirness/secrets.toml` (mode 0600) or `DIRNESS_SECRET_<NAME>` env; config holds
   the secret NAME only. `doctor` and logs list names, never values.
