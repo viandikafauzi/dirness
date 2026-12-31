@@ -400,6 +400,20 @@ Ask Dika with options before adding any of these.
 - Review request: no tools, `max_output_tokens = agent.max_output_tokens`, model `review.model || agent.model`, provider profile `review.provider || agent.provider` (a missing or broken review profile logs `review_provider_fallback` and uses the agent's provider). One usage row is written with `turn_id = "review"` under the reviewed session, provider profile name and model. The transcript is the active branch rendered as `[user]` / `[assistant]` / `[tool result: name]` blocks, keeping the newest blocks up to `review.max_input_chars` (trim marker when older blocks are dropped; an oversized newest block keeps its tail). The system block holds the instructions, the current skill index (name + description), and the rendered memory files (or `(empty)`).
 - Review reply parsing tries the full text, a fenced block, then the first balanced `{...}` object. Failure logs `review_invalid_json` and applies nothing. Ops are processed skills-first then memory; at most 4 are attempted, extras log `review_op_skipped` and are skipped. Skill patch is skipped for pinned skills and for `created_by: user` skills unless `review.allow_patch_user_skills`; delete and unknown actions are skipped. Review-created skills carry `created_by: review`; review skill usage bumps `skill_usage` and queues delta notes. Log events: `review_failed`, `review_invalid_json`, `review_op_skipped`, `review_done`.
 
+## D36 — Phase 6 helper defaults
+
+**Status:** Accepted as proposed defaults. **By:** proposed default (SPEC §8.8 made concrete).
+
+**Decision:**
+
+- A helper session row is created before its first user entry with `kind = "helper"`, `parent_session_id` = the parent session, `source` = the parent session's source, and `model`/`provider` from the agent config. Its transcript starts with the task as a plain user message (no memory snapshot, no skills block, no parent history) and a frozen helper system prompt naming the workspace and the four tools.
+- Helper tools are exactly core `read`, `write`, `edit`, `bash`; extension tools are never added to a helper's registry. Helpers get their own read tracker and their own `tool-output/<helperSessionId>` folder.
+- Helper provider calls are collected into the parent turn's batched metadata write with `session_id` = the parent session and the parent's turn id; helper tokens also add to the parent turn's usage totals.
+- `PendingApproval` carries optional `label` (`"helper"` for helper calls), `chatKey` (originating binding), and `queued` (other approvals waiting behind it). The approval gate serializes requests FIFO one at a time and re-checks grants when a request becomes active. A helper `bash` approval is labelled `helper` in the originating chat and shares the parent's grants.
+- If the turn signal aborts between model requests, the loop stores an empty assistant message with `stopReason: "aborted"` so an aborted turn always has one.
+- A helper that reaches `[delegate] max_tool_iterations` stores error results for its pending tool calls and stops (no extra tools-off status request). Its result is labelled error with the message when that happened, when the stop reason is error/aborted, or when it returned no text.
+- Phase 6 adds `delegate` as the seventh core tool; `schedule` in Phase 7 brings the count to eight (PLAN Phase 6 wording corrected).
+
 ## D35 — CLI chat, slash commands, sessions, and titles
 
 **Status:** Accepted as proposed defaults. **By:** proposed default (the CLI-mode scope Dika asked for: session manager, slash commands, session titles).

@@ -126,7 +126,7 @@ Acceptance check:
 Scope:
 - `src/tools/delegate.ts` + helper runtime in `src/loop/run-turn.ts` (helper flag): 1-2 tasks, concurrently, fresh transcripts, helper system prompt, tool subset `read/write/edit/bash`, 20 iterations, no recursion.
 - Helpers stored as sessions kind `helper` with parent_session_id; usage rows under parent session/turn; shared approval gate with helper label and serialized prompts; abort propagation; combined tool result format.
-- Schema count becomes 8.
+- Core tool count becomes 7 here; `schedule` in Phase 7 makes it 8.
 
 Acceptance check (fake provider with per-session scripting):
 - Two tasks run concurrently (fake provider records overlapping in-flight streams), each helper sees only its own task in its first message and no parent history; parent gets both results in one tool result.

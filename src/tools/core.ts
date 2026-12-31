@@ -3,6 +3,7 @@ import type { Db } from "../platform/sqlite.ts";
 import type { MemoryStore } from "../memory/files.ts";
 import type { Tool } from "../types.ts";
 import { createBashTool } from "./bash.ts";
+import { createDelegateTool, type DelegateRuntime } from "./delegate.ts";
 import { createEditTool } from "./edit.ts";
 import { createMemoryTool } from "./memory.ts";
 import { createReadTool } from "./read.ts";
@@ -21,11 +22,14 @@ export interface CoreToolDeps {
   skills?: SkillRuntime;
   /** Present when the memory tool is available (phase 5). */
   memory?: MemoryToolRuntime;
+  /** Present when the delegate tool is available (phase 6). */
+  delegate?: DelegateRuntime;
 }
 
 export function createCoreTools(config: Config, deps: CoreToolDeps = {}): Tool[] {
   const tools: Tool[] = [createReadTool(), createWriteTool(), createEditTool(), createBashTool(config)];
   if (deps.memory !== undefined) tools.push(createMemoryTool(deps.memory));
   if (deps.skills !== undefined) tools.push(createSkillManageTool(deps.skills));
+  if (deps.delegate !== undefined) tools.push(createDelegateTool(deps.delegate));
   return tools;
 }

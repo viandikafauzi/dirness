@@ -57,7 +57,11 @@ export function parseRunArgs(argv: string[]): { ok: true; value: ParsedRun } | {
 
 /** The CLI approval prompt: full command/args, then [y] once [a] always [n] deny. */
 export function approvalPromptText(request: PendingApproval): string {
-  const lines = ["", "[dirness] approval needed", `tool: ${request.tool}`];
+  const label = request.label !== undefined ? ` (${request.label})` : "";
+  const lines = ["", "[dirness] approval needed", `tool: ${request.tool}${label}`];
+  if (request.queued !== undefined && request.queued > 0) {
+    lines.push(`queued: ${request.queued}`);
+  }
   if (typeof request.args.command === "string") {
     lines.push(`command: ${request.args.command}`);
   } else {

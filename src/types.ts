@@ -118,6 +118,8 @@ export interface ToolContext {
   readRoots: string[];
   /** Directory for this session's spilled tool output. */
   toolOutputDir: string;
+  /** Originating chat binding key, when known (approvals, schedules). */
+  chatKey?: string;
   signal: AbortSignal;
   reads: SessionReads;
   approve(input: ApprovalInput): Promise<ApprovalDecision>;

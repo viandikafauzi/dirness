@@ -16,6 +16,17 @@ export interface SystemPromptInput {
   skillsBlock?: string;
   /** Adds the memory tool rule line (phase 5). */
   memoryEnabled?: boolean;
+  /** Adds the delegate tool rule line (phase 6). */
+  delegateEnabled?: boolean;
+}
+
+/** The short frozen system prompt for a delegate helper (SPEC 8.8). */
+export function buildHelperSystemPrompt(workspace: string): string {
+  return [
+    "You are a helper agent for dirness. You have a fresh conversation with only the task below.",
+    `Workspace: ${workspace}. You share it with the parent agent.`,
+    "Tools: read, write, edit, bash. Complete the task and reply with a concise final result. No chatter, no questions.",
+  ].join("\n");
 }
 
 /** The frozen base system prompt (SPEC 10.1). No memory, date, or clock. */
@@ -41,6 +52,11 @@ export function buildSystemPrompt(input: SystemPromptInput): string {
       ...(input.memoryEnabled === true
         ? [
             "- Use memory for durable facts about Dika and the environment; memory search finds past messages. Memory writes are visible on your next message, not this turn.",
+          ]
+        : []),
+      ...(input.delegateEnabled === true
+        ? [
+            "- Use delegate for messy side work that would flood this conversation. Helpers share the workspace but not your conversation, and only have read, write, edit, and bash.",
           ]
         : []),
       "- Do not claim work you did not run; report command failures honestly.",

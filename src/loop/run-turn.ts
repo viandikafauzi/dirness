@@ -14,6 +14,7 @@ import { renderSkillsBlock, SkillLibrary } from "../skills/store.ts";
 import { applySkillUsageEvents, SkillUsageTracker } from "../skills/usage.ts";
 import { runCombinedReview, type ReviewOutcome } from "../skills/review.ts";
 import { prepareRequest, compactSession } from "./compact.ts";
+import { runHelpers, type HelperRunDeps } from "./helpers.ts";
 import { estimateRequestTokens, TokenScale } from "./tokens.ts";
 import { ApprovalGate, type ApprovalAsk } from "../tools/approvals.ts";
 import { createCoreTools } from "../tools/core.ts";
@@ -58,6 +59,8 @@ export interface RunTurnInput {
   emit?: TurnEventSink;
   /** Force the combined review due after this turn (/learn). */
   forceReview?: boolean;
+  /** Originating chat binding key (approvals, schedules, gateways). */
+  chatKey?: string;
 }
 
 export interface TurnUsage {
@@ -86,6 +89,7 @@ export class TurnRunner {
   readonly memory: MemoryStore;
   readonly skillDeltas: SkillDeltaLog;
   readonly skillUsage: SkillUsageTracker;
+  private readonly helperRegistry: ToolRegistry;
   private readonly db: Db;
   private readonly config: Config;
   private readonly paths: HomePaths;
@@ -100,6 +104,13 @@ export class TurnRunner {
   private readonly reviewProviderName: string;
   private readonly reviewCounters = new Map<string, number>();
   private readonly reviewForced = new Set<string>();
+  /** Current main turn's usage sink, so helpers can join its batched metadata write. */
+  private activeTurnUsage: {
+    sessionId: string;
+    turnId: string;
+    usageRows: UsageRecord[];
+    usage: TurnUsage;
+  } | null = null;
 
   constructor(options: TurnRunnerOptions) {
     this.db = options.db;
@@ -124,6 +135,28 @@ export class TurnRunner {
     this.skillDeltas = new SkillDeltaLog();
     this.skillUsage = new SkillUsageTracker(this.clock);
     const skillsEnabled = options.config.skills.enabled;
+    // Helpers always get exactly the four core working tools (SPEC 8.8), never extensions.
+    this.helperRegistry = createToolRegistry(
+      createCoreTools(options.config).filter((tool) =>
+        ["read", "write", "edit", "bash"].includes(tool.name),
+      ),
+    );
+    const helperDeps = (): HelperRunDeps => ({
+      db: this.db,
+      config: this.config,
+      paths: this.paths,
+      logger: this.logger,
+      provider: this.provider,
+      approvals: this.approvals,
+      reads: this.reads,
+      helperRegistry: this.helperRegistry,
+      clock: this.clock,
+      recordUsage: (received) => this.recordTurnUsage(received),
+      onRead: (sessionId, path) => {
+        void sessionId;
+        this.noteSkillRead(sessionId, path);
+      },
+    });
     this.registry = createToolRegistry(
       options.tools ??
         createCoreTools(options.config, {
@@ -141,6 +174,10 @@ export class TurnRunner {
                 secretValues: this.secretValues,
               }
             : undefined,
+          delegate: {
+            maxConcurrent: options.config.delegate.max_concurrent,
+            run: (tasks, ctx) => runHelpers(tasks, ctx, helperDeps()),
+          },
         }),
     );
     this.approvals = new ApprovalGate({
@@ -163,7 +200,29 @@ export class TurnRunner {
       home: options.paths.home,
       skillsBlock: skillsEnabled ? renderSkillsBlock(this.skills.list()) : undefined,
       memoryEnabled: true,
+      delegateEnabled: true,
     });
+  }
+
+  /** Record one provider call's usage into the active turn's batched metadata (or directly). */
+  private recordTurnUsage(received: StreamUsage | undefined): void {
+    const state = this.activeTurnUsage;
+    if (state === null) return;
+    state.usageRows.push({
+      sessionId: state.sessionId,
+      turnId: state.turnId,
+      provider: this.config.agent.provider,
+      model: this.config.agent.model,
+      inputTokens: received?.inputTokens,
+      outputTokens: received?.outputTokens,
+      cacheReadTokens: received?.cacheReadTokens,
+      cacheWriteTokens: received?.cacheWriteTokens,
+      createdAt: this.clock(),
+    });
+    state.usage.inputTokens += received?.inputTokens ?? 0;
+    state.usage.outputTokens += received?.outputTokens ?? 0;
+    state.usage.cacheReadTokens += received?.cacheReadTokens ?? 0;
+    state.usage.cacheWriteTokens += received?.cacheWriteTokens ?? 0;
   }
 
   /** Bump skill usage when `read` loads a file inside a skill directory. */
@@ -212,6 +271,7 @@ export class TurnRunner {
     let lastError: string | undefined;
     const usage: TurnUsage = { inputTokens: 0, outputTokens: 0, cacheReadTokens: 0, cacheWriteTokens: 0 };
     const usageRows: UsageRecord[] = [];
+    this.activeTurnUsage = { sessionId: session.id, turnId, usageRows, usage };
 
     const usageRecord = (received: StreamUsage | undefined): UsageRecord => ({
       sessionId: session.id,
@@ -268,6 +328,14 @@ export class TurnRunner {
     while (true) {
       if (signal.aborted) {
         lastStop = "aborted";
+        finalText = "";
+        appendMessage(this.db, session.id, {
+          role: "assistant",
+          text: "",
+          toolCalls: [],
+          stopReason: "aborted",
+          ts: this.clock(),
+        });
         break;
       }
       const request = await prepare(this.registry.schemas(), this.systemPrompt);
@@ -328,6 +396,7 @@ export class TurnRunner {
             workspace: workspaceReal,
             readRoots,
             toolOutputDir,
+            chatKey: input.chatKey,
             signal,
             reads,
             onRead: (path) => this.noteSkillRead(session.id, path),
@@ -339,6 +408,7 @@ export class TurnRunner {
                   tool: approval.tool,
                   args: approval.args,
                   grantPayload: approval.grantPayload,
+                  chatKey: input.chatKey,
                 },
                 signal,
               ),
@@ -363,6 +433,7 @@ export class TurnRunner {
       }
       iterations += 1;
     }
+    this.activeTurnUsage = null;
 
     const skillEvents = this.skillUsage.takeEvents();
     if (usageRows.length > 0 || skillEvents.length > 0) {

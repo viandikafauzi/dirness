@@ -3,17 +3,19 @@
 Written for an agent operating dirness on the Pi. Run commands literally; where output matters it
 is stated. Repo root: `/home/pi/dirness`. Runtime home: `~/.dirness` (override `DIRNESS_HOME`).
 
-## What exists right now (phases 0–5 + CLI mode)
+## What exists right now (phases 0–6)
 
 - CLI commands: `doctor`, `run`, `chat`, `skills list|show`, `memory show`,
   `sessions list|delete|rename`, `grants list|revoke`, `--version`, `--help`.
 - Config + secrets loading, SQLite (all v1 tables), sessions/entries/FTS, the turn loop with
   token budget, compaction and tool-output spill, core tools `read` / `write` / `edit` / `bash` /
-  `memory` / `skill_manage` with approval gate + grants, OpenAI-compatible and Anthropic
-  streaming providers with pre-delta retry, per-call usage rows.
+  `memory` / `skill_manage` / `delegate` with approval gate + grants, OpenAI-compatible and
+  Anthropic streaming providers with pre-delta retry, per-call usage rows.
 - Skills store (prompt index, delta notes, usage counters), `MEMORY.md`/`USER.md` snapshots,
-  FTS5 session search, and the combined post-turn review.
-- Not built yet: `serve`, `delegate`, `schedule`, extensions, Telegram, web, `doctor --network`.
+  FTS5 session search, the combined post-turn review, and in-process helpers (`delegate`: up to
+  two concurrent blank helpers with `read`/`write`/`edit`/`bash`, shared grants, `helper` approval
+  labels, helper sessions and usage under the parent).
+- Not built yet: `serve`, `schedule`, extensions, Telegram, web, `doctor --network`.
   `serve` exits 1 with "not implemented yet". Do not document those as available.
 
 ## 1. Prerequisites
@@ -30,7 +32,7 @@ export PATH="$HOME/.bun/bin:$PATH"
 
 ```bash
 cd /home/pi/dirness
-bun run check          # tsc --noEmit + bun test  -> "74 pass, 0 fail" at the CLI milestone
+bun run check          # tsc --noEmit + bun test  -> "78 pass, 0 fail" at phase 6
 bun run build          # -> dist/dirness (bun-linux-arm64, ~109 MB)
 ./dist/dirness --version
 ```
@@ -242,14 +244,15 @@ model/prompt/provider.
 - `src/config/` → `types.ts` (defaults), `load.ts` (strict validation), `secrets.ts`, `home.ts`, `toml.ts`.
 - `src/platform/` → fs, clock, log, timers, sqlite (+ `sqlite/migrations/001_init.sql`), spawn,
   stdio (`askLine`, `createLineReader`), random, hash, text, runtime.
-- `src/loop/` → `request.ts` (system prompt, rendering, transcript text), `stream.ts` (event →
+- `src/loop/` → `request.ts` (system prompt, helper prompt, rendering, transcript text), `stream.ts` (event →
   message), `tokens.ts` (estimator, budget, `TokenScale`), `compact.ts` (`compactSession`,
-  `prepareRequest`, trim/drop helpers), `run-turn.ts` (`TurnRunner`, `reviewIfDue`), `events.ts`.
+  `prepareRequest`, trim/drop helpers), `helpers.ts` (`runHelpers` for `delegate`), `run-turn.ts`
+  (`TurnRunner`, `reviewIfDue`), `events.ts`.
 - `src/providers/` → `types.ts`, `openai.ts`, `anthropic.ts`, `sse.ts`, `retry.ts`, `errors.ts`,
   `affinity.ts`, `registry.ts`.
 - `src/tools/` → `core.ts` (tool list), `read.ts`, `write.ts`, `edit.ts`, `bash.ts`,
-  `memory.ts`, `skill-manage.ts`, `run-tool.ts`, `approvals.ts`, `validate.ts`, `registry.ts`,
-  `spill.ts`, `paths.ts`, `read-tracker.ts`.
+  `memory.ts`, `skill-manage.ts`, `delegate.ts`, `run-tool.ts`, `approvals.ts`, `validate.ts`,
+  `registry.ts`, `spill.ts`, `paths.ts`, `read-tracker.ts`.
 - `src/skills/` → `store.ts` (SKILL.md parse/validate/atomic writes, `renderSkillsBlock`),
   `deltas.ts` (per-session delta notes), `usage.ts` (usage events + batched apply),
   `review.ts` (combined post-turn review).

@@ -13,6 +13,12 @@ export interface PendingApproval {
   args: Record<string, unknown>;
   createdAt: number;
   expiresAt: number;
+  /** "helper" for a delegate helper's approval. */
+  label?: string;
+  /** Originating chat binding key, for gateway routing. */
+  chatKey?: string;
+  /** Number of other approvals waiting behind this one. */
+  queued?: number;
 }
 
 export type ApprovalAsk = (request: PendingApproval, signal: AbortSignal) => Promise<ApprovalDecision>;
@@ -32,6 +38,8 @@ export interface ApprovalRequestInput {
   args: Record<string, unknown>;
   /** Exact payload for grants; defaults to stableJson(args). */
   grantPayload?: string;
+  label?: string;
+  chatKey?: string;
 }
 
 interface WaitOutcome {
@@ -49,6 +57,9 @@ export class ApprovalGate {
   private readonly ask: ApprovalAsk;
   private readonly clock: () => number;
   private readonly makeId: (prefix?: string) => string;
+  /** Serializes delivery: one pending approval at a time. */
+  private chain: Promise<void> = Promise.resolve();
+  private waiting = 0;
 
   constructor(options: ApprovalGateOptions) {
     this.db = options.db;
@@ -58,49 +69,70 @@ export class ApprovalGate {
     this.makeId = options.newId ?? newId;
   }
 
+  private hasGrant(tool: string, payload: string): boolean {
+    return this.db.query("SELECT key FROM grants WHERE tool = ? AND payload = ?").get(tool, payload) !== null;
+  }
+
   async request(input: ApprovalRequestInput, signal: AbortSignal): Promise<ApprovalDecision> {
     const payload = input.grantPayload ?? stableJson(input.args);
-    const existing = this.db.query("SELECT key FROM grants WHERE tool = ? AND payload = ?").get(input.tool, payload);
-    if (existing !== null) return "always";
+    if (this.hasGrant(input.tool, payload)) return "always";
 
-    const id = this.makeId("ap");
-    const createdAt = this.clock();
-    const expiresAt = createdAt + this.timeoutMs;
-    this.db
-      .query(
-        "INSERT INTO approvals (id, session_id, turn_id, tool, args, status, created_at, expires_at) VALUES (?,?,?,?,?,?,?,?)",
-      )
-      .run(
+    this.waiting += 1;
+    const previous = this.chain;
+    let release!: () => void;
+    this.chain = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    await previous;
+    this.waiting -= 1;
+    try {
+      // Re-check: an approval ahead of us in the queue may have stored a grant.
+      if (this.hasGrant(input.tool, payload)) return "always";
+
+      const id = this.makeId("ap");
+      const createdAt = this.clock();
+      const expiresAt = createdAt + this.timeoutMs;
+      this.db
+        .query(
+          "INSERT INTO approvals (id, session_id, turn_id, tool, args, status, created_at, expires_at) VALUES (?,?,?,?,?,?,?,?)",
+        )
+        .run(
+          id,
+          input.sessionId,
+          input.turnId,
+          input.tool,
+          JSON.stringify(input.args),
+          "pending",
+          createdAt,
+          expiresAt,
+        );
+
+      const pending: PendingApproval = {
         id,
-        input.sessionId,
-        input.turnId,
-        input.tool,
-        JSON.stringify(input.args),
-        "pending",
+        sessionId: input.sessionId,
+        turnId: input.turnId,
+        tool: input.tool,
+        args: input.args,
         createdAt,
         expiresAt,
-      );
-
-    const pending: PendingApproval = {
-      id,
-      sessionId: input.sessionId,
-      turnId: input.turnId,
-      tool: input.tool,
-      args: input.args,
-      createdAt,
-      expiresAt,
-    };
-    const outcome = await this.wait(pending, signal);
-    this.db
-      .query("UPDATE approvals SET status = ?, decision = ?, decided_at = ? WHERE id = ?")
-      .run(outcome.status, outcome.decision, this.clock(), id);
-
-    if (outcome.decision === "always") {
+      };
+      if (input.label !== undefined) pending.label = input.label;
+      if (input.chatKey !== undefined) pending.chatKey = input.chatKey;
+      if (this.waiting > 0) pending.queued = this.waiting;
+      const outcome = await this.wait(pending, signal);
       this.db
-        .query("INSERT OR IGNORE INTO grants (key, tool, payload, created_at) VALUES (?,?,?,?)")
-        .run(grantKey(input.tool, payload), input.tool, payload, this.clock());
+        .query("UPDATE approvals SET status = ?, decision = ?, decided_at = ? WHERE id = ?")
+        .run(outcome.status, outcome.decision, this.clock(), id);
+
+      if (outcome.decision === "always") {
+        this.db
+          .query("INSERT OR IGNORE INTO grants (key, tool, payload, created_at) VALUES (?,?,?,?)")
+          .run(grantKey(input.tool, payload), input.tool, payload, this.clock());
+      }
+      return outcome.decision;
+    } finally {
+      release();
     }
-    return outcome.decision;
   }
 
   private wait(pending: PendingApproval, signal: AbortSignal): Promise<WaitOutcome> {
