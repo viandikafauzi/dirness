@@ -4,6 +4,7 @@ import { cmdGrants } from "./cli/grants.ts";
 import type { CliIo } from "./cli/io.ts";
 import { cmdMemory } from "./cli/memory.ts";
 import { cmdRun } from "./cli/run.ts";
+import { cmdServe } from "./cli/serve.ts";
 import { cmdSessions } from "./cli/sessions.ts";
 import { cmdSkills } from "./cli/skills.ts";
 import { VERSION } from "./version.ts";
@@ -66,8 +67,7 @@ export async function runCli(argv: string[], options: CliIo = {}): Promise<numbe
     case "grants":
       return cmdGrants(rest, { env, out, err });
     case "serve":
-      err("dirness serve: not implemented yet");
-      return 1;
+      return cmdServe(rest, { env, out, err });
     default:
       err(`dirness: unknown command "${command}"`);
       err("");

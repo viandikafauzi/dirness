@@ -3,9 +3,9 @@
 Written for an agent operating dirness on the Pi. Run commands literally; where output matters it
 is stated. Repo root: `/home/pi/dirness`. Runtime home: `~/.dirness` (override `DIRNESS_HOME`).
 
-## What exists right now (phases 0–8)
+## What exists right now (phases 0–9)
 
-- CLI commands: `doctor`, `run`, `chat`, `skills list|show`, `memory show`,
+- CLI commands: `serve`, `doctor`, `run`, `chat`, `skills list|show`, `memory show`,
   `sessions list|delete|rename`, `grants list|revoke`, `--version`, `--help`.
 - Config + secrets loading, SQLite (all v1 tables), sessions/entries/FTS, the turn loop with
   token budget, compaction and tool-output spill, all eight core tools (`read` / `write` / `edit` /
@@ -19,14 +19,19 @@ is stated. Repo root: `/home/pi/dirness`. Runtime home: `~/.dirness` (override `
   `src/tools/schedule.ts` (create/list/remove with approval + exact-spec grants),
   `src/cron/scheduler.ts` (single timer capped at 60 s, missed runs skipped) and
   `src/cron/jobs.ts` (prompt turns in `cron_<jobId>`, shell jobs captured to `tool-output/cron/`).
-  The scheduler starts in `serve` (phase 9).
 - Extensions: `src/extensions/api.ts` (`ExtApi`, hooks, commands), `hooks.ts` (ordered dispatch
   with block/override semantics), `loader.ts` (`<extensions.dir>/<name>/index.{ts,js}` sorted,
   factory isolation, tool/command/provider collision skips). `[extensions] dir` config key.
   Extension tools freeze after the core eight; extension commands answer via `/name` with no
   model call; `doctor` lists loaded count and load failures.
-- Not built yet: `serve`, Telegram, web, `doctor --network`.
-  `serve` exits 1 with "not implemented yet". Do not document those as available.
+- Serve + Telegram: `src/serve.ts` boots the process (expire approvals, extensions, scheduler,
+  Telegram poller, ready line, signal shutdown), `src/gateways/turn-service.ts` (one active turn +
+  FIFO queue max 10), `src/gateways/router.ts` (approval + delivery routing by chat key),
+  `src/gateways/telegram.ts` (long poll, allowlist, plain chunked replies, typing action every
+  4 s, inline approval buttons, callback queries, `/approve` `/deny`, shared slash commands,
+  offset in `meta`). `dirness serve` handles SIGTERM/SIGINT.
+- Not built yet: web gateway/app, `doctor --network`, real Pi deployment/measurements (phase 10-11).
+  `serve` currently leaves web off; `doctor --network` still prints a skip line.
 
 ## 1. Prerequisites
 
@@ -42,7 +47,7 @@ export PATH="$HOME/.bun/bin:$PATH"
 
 ```bash
 cd /home/pi/dirness
-bun run check          # tsc --noEmit + bun test  -> "93 pass, 0 fail" at phase 8
+bun run check          # tsc --noEmit + bun test  -> "102 pass, 0 fail" at phase 9
 bun run build          # -> dist/dirness (bun-linux-arm64, ~109 MB)
 ./dist/dirness --version
 ```
@@ -267,6 +272,11 @@ model/prompt/provider.
   validation), `scheduler.ts` (single timer, fire due jobs), `jobs.ts` (prompt/shell runners).
 - `src/extensions/` → `api.ts` (`ExtApi`, hook/command types), `hooks.ts` (ordered dispatch,
   block/override), `loader.ts` (load `<extensions.dir>/<name>/index.{ts,js}`, collisions).
+- `src/serve.ts` → `startServe` boot wiring (extensions, runner, service, router, scheduler,
+  Telegram, ready line, stop). `src/cli/serve.ts` → `dirness serve` signal wait.
+- `src/gateways/` → `commands.ts` (shared slash commands), `turn-service.ts` (single active turn,
+  FIFO queue max 10), `router.ts` (approval/delivery routing), `telegram.ts` (long poll, chunking,
+  typing, buttons, commands); `web.ts` lands phase 10.
 - `src/skills/` → `store.ts` (SKILL.md parse/validate/atomic writes, `renderSkillsBlock`),
   `deltas.ts` (per-session delta notes), `usage.ts` (usage events + batched apply),
   `review.ts` (combined post-turn review).
