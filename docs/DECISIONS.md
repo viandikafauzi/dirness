@@ -359,3 +359,16 @@ Ask Dika with options before adding any of these.
 **Why:** opencode-go is Dika's configured provider; the relay requires it and pins prompt cache affinity by it.
 
 **Rejected:** requiring a static header in config; hardcoding only on an `opencode-go` provider name (custom profile names also need it).
+
+## D32 — Context budget and compaction defaults
+
+**Status:** Accepted as proposed defaults. **By:** proposed default (SPEC § 10.3–10.5 made concrete).
+
+**Decision:**
+
+- Token estimate is `ceil(chars / 4)` for the system string and for each message's text (assistant messages include each tool call's id, name, and argument text; tool results include the tool name and content), plus 8 tokens per message, plus `ceil(JSON.stringify(tools).length / 4)`. An empty tool list still counts its `[]`. Budget is `floor(context_window * max_context_ratio) - max_output_tokens`; the keep window is `min(keep_recent_tokens, floor(0.4 * context_window))`.
+- The scale updates from the loop's conversation requests (the main call and the tools-off status call) when the provider reports input tokens. Compaction and review calls do not move it. A new process starts every session at 1.
+- The no-model trim pass replaces old tool-result content in the request view with `[old tool output trimmed: <path>]` (path parsed from a spill marker) or `[old tool output trimmed: not spilled]`, keeping the newest two tool results. Stored rows never change.
+- Compaction summary input is rendered `[user]` / `[assistant]` / `[tool result: name]` text. If it would exceed the context budget, the newest characters are kept and `compaction_input_trimmed` is logged. `tokensBefore` is the summed estimate of the active branch entries. The compaction entry stores `createdAt` in its data.
+- When the summary call fails, or the request is still over budget after compaction, the request view drops oldest messages until it fits and never starts with a non-user message (`context_dropped_messages` logged). Nothing is appended on failure.
+- Every summary provider call writes one usage row: an automatic compaction call uses the turn id it ran in; `/compact` uses a fresh turn id. `/compact` reports `compacted N entries into a summary (kept M)` or `nothing to compact: <reason>`.

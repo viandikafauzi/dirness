@@ -52,6 +52,8 @@ export interface CompactionData {
   summary: string;
   firstKeptEntryId: string;
   tokensBefore: number;
+  /** Wall-clock time the compaction entry was created (SPEC 10.4). */
+  createdAt?: number;
 }
 
 export type EntryType = "message" | "compaction";

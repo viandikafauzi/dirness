@@ -1,8 +1,8 @@
 import { loadConfig } from "../src/config/load.ts";
 import { ensureHomeDirs, resolvePaths, type HomePaths } from "../src/config/home.ts";
 import type { Config } from "../src/config/types.ts";
-import { TurnRunner } from "../src/loop/run-turn.ts";
-import { createLogger } from "../src/platform/log.ts";
+import { TurnRunner, type TurnRunnerOptions } from "../src/loop/run-turn.ts";
+import { createLogger, type Logger } from "../src/platform/log.ts";
 import { openDatabase, type Db } from "../src/platform/sqlite.ts";
 import { resolveBinding } from "../src/sessions/store.ts";
 import type { ApprovalAsk } from "../src/tools/approvals.ts";
@@ -16,6 +16,9 @@ export interface TestHarness {
   db: Db;
   config: Config;
   provider: FakeProvider;
+  logger: Logger;
+  logs: string[];
+  ask: ApprovalAsk;
   runner: TurnRunner;
   cleanup: () => Promise<void>;
 }
@@ -34,7 +37,13 @@ export async function makeHarness(options: HarnessOptions = {}): Promise<TestHar
   await ensureHomeDirs(paths);
   const db = openDatabase(paths.dbFile, config.storage);
   const provider = new FakeProvider();
-  const logger = createLogger({ level: "error", write: () => undefined });
+  const logs: string[] = [];
+  const logger = createLogger({
+    level: "debug",
+    write: (line) => {
+      logs.push(line);
+    },
+  });
   const ask: ApprovalAsk = options.ask ?? (async () => "allow_once");
   const runner = new TurnRunner({ db, config, paths, logger, provider, ask });
   return {
@@ -44,12 +53,28 @@ export async function makeHarness(options: HarnessOptions = {}): Promise<TestHar
     db,
     config,
     provider,
+    logger,
+    logs,
+    ask,
     runner,
     cleanup: async () => {
       db.close();
       await tmp.cleanup();
     },
   };
+}
+
+/** A second TurnRunner on the same state, as if the process had restarted. */
+export function newRunner(h: TestHarness, overrides: Partial<TurnRunnerOptions> = {}): TurnRunner {
+  return new TurnRunner({
+    db: h.db,
+    config: h.config,
+    paths: h.paths,
+    logger: h.logger,
+    provider: h.provider,
+    ask: h.ask,
+    ...overrides,
+  });
 }
 
 export function bindCliSession(h: TestHarness, id = "default"): string {

@@ -83,6 +83,23 @@ export function toProviderMessages(
   return messages;
 }
 
+/** Render provider-neutral messages as plain text (compaction input, review transcript). */
+export function renderTranscriptText(messages: readonly ProviderMessage[]): string {
+  const parts: string[] = [];
+  for (const message of messages) {
+    if (message.role === "user") {
+      parts.push(`[user]\n${message.text}`);
+    } else if (message.role === "assistant") {
+      let part = `[assistant]\n${message.text}`;
+      for (const call of message.toolCalls) part += `\n[tool call: ${call.name}] ${call.arguments}`;
+      parts.push(part);
+    } else {
+      parts.push(`[tool result: ${message.toolName}${message.isError ? " (error)" : ""}]\n${message.content}`);
+    }
+  }
+  return parts.join("\n\n");
+}
+
 export interface BuildRequestInput {
   session: Session;
   entries: SessionEntry[];

@@ -13,7 +13,8 @@ export interface FakeResponse {
   textChunks?: string[];
   toolCalls?: FakeToolCallSpec[];
   stopReason?: StopReason;
-  usage?: StreamUsage;
+  /** Fixed usage, or computed from the request that was received. */
+  usage?: StreamUsage | ((request: StreamRequest) => StreamUsage);
   errorMessage?: string;
 }
 
@@ -44,6 +45,7 @@ export class FakeProvider implements Provider {
     this.requests.push(request);
     const response = this.queue.shift();
     if (response === undefined) throw new Error("FakeProvider: no scripted response left");
+    const usage = typeof response.usage === "function" ? response.usage(request) : response.usage;
 
     yield { type: "start" };
 
@@ -61,7 +63,7 @@ export class FakeProvider implements Provider {
         type: "finish",
         stopReason: response.stopReason ?? "error",
         errorMessage: response.errorMessage,
-        usage: response.usage,
+        usage,
       };
       return;
     }
@@ -82,7 +84,7 @@ export class FakeProvider implements Provider {
     yield {
       type: "finish",
       stopReason: response.stopReason ?? (response.toolCalls !== undefined ? "tool_calls" : "end_turn"),
-      usage: response.usage,
+      usage,
     };
   }
 }

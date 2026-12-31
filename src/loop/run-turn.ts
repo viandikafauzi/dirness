@@ -6,8 +6,10 @@ import type { Logger } from "../platform/log.ts";
 import { newId } from "../platform/random.ts";
 import type { Db } from "../platform/sqlite.ts";
 import type { Provider, StreamRequest } from "../providers/types.ts";
-import { appendMessage, getActiveBranch, getSession, type ActiveBranch } from "../sessions/store.ts";
+import { appendMessage, getSession } from "../sessions/store.ts";
 import { recordUsageRows, type UsageRecord } from "../sessions/usage.ts";
+import { prepareRequest, compactSession } from "./compact.ts";
+import { estimateRequestTokens, TokenScale } from "./tokens.ts";
 import { ApprovalGate, type ApprovalAsk } from "../tools/approvals.ts";
 import { createCoreTools } from "../tools/core.ts";
 import { ReadTracker } from "../tools/read-tracker.ts";
@@ -16,6 +18,7 @@ import { runTool } from "../tools/run-tool.ts";
 import type {
   AssistantMessage,
   StopReason,
+  StreamUsage,
   Tool,
   ToolContext,
   ToolResult,
@@ -23,7 +26,7 @@ import type {
   UserMessage,
 } from "../types.ts";
 import type { TurnEventSink } from "./events.ts";
-import { buildRequest, buildSystemPrompt } from "./request.ts";
+import { buildSystemPrompt } from "./request.ts";
 import { streamAssistant } from "./stream.ts";
 
 export interface TurnRunnerOptions {
@@ -75,6 +78,7 @@ export class TurnRunner {
   private readonly provider: Provider;
   private readonly clock: () => number;
   private readonly makeId: (prefix?: string) => string;
+  private readonly tokenScale = new TokenScale();
 
   constructor(options: TurnRunnerOptions) {
     this.db = options.db;
@@ -123,41 +127,50 @@ export class TurnRunner {
     const usage: TurnUsage = { inputTokens: 0, outputTokens: 0, cacheReadTokens: 0, cacheWriteTokens: 0 };
     const usageRows: UsageRecord[] = [];
 
-    const requestFor = (
-      branch: ActiveBranch,
+    const usageRecord = (received: StreamUsage | undefined): UsageRecord => ({
+      sessionId: session.id,
+      turnId,
+      provider: this.config.agent.provider,
+      model: this.config.agent.model,
+      inputTokens: received?.inputTokens,
+      outputTokens: received?.outputTokens,
+      cacheReadTokens: received?.cacheReadTokens,
+      cacheWriteTokens: received?.cacheWriteTokens,
+      createdAt: this.clock(),
+    });
+
+    const prepare = async (
       tools: readonly ToolSchema[],
       systemPrompt: string,
-    ): StreamRequest =>
-      buildRequest({
+    ): Promise<StreamRequest> => {
+      const prepared = await prepareRequest({
+        db: this.db,
         session,
-        entries: branch.entries,
+        config: this.config,
+        provider: this.provider,
+        signal,
+        logger: this.logger,
         systemPrompt,
         tools,
-        model: this.config.agent.model,
-        maxOutputTokens: this.config.agent.max_output_tokens,
-        timezone: this.config.agent.timezone,
-        compactionSummary: branch.compaction?.data.summary,
+        scale: this.tokenScale.scaleFor(session.id),
+        clock: this.clock,
       });
+      if (prepared.summaryUsage !== undefined) {
+        usageRows.push(usageRecord(prepared.summaryUsage));
+      }
+      return prepared.request;
+    };
 
     const send = async (request: StreamRequest): Promise<AssistantMessage> => {
       const assistant = await streamAssistant(this.provider, request, signal, emit);
+      this.tokenScale.update(session.id, estimateRequestTokens(request), assistant.usage?.inputTokens);
       if (assistant.usage !== undefined) {
         usage.inputTokens += assistant.usage.inputTokens ?? 0;
         usage.outputTokens += assistant.usage.outputTokens ?? 0;
         usage.cacheReadTokens += assistant.usage.cacheReadTokens ?? 0;
         usage.cacheWriteTokens += assistant.usage.cacheWriteTokens ?? 0;
       }
-      usageRows.push({
-        sessionId: session.id,
-        turnId,
-        provider: this.config.agent.provider,
-        model: this.config.agent.model,
-        inputTokens: assistant.usage?.inputTokens,
-        outputTokens: assistant.usage?.outputTokens,
-        cacheReadTokens: assistant.usage?.cacheReadTokens,
-        cacheWriteTokens: assistant.usage?.cacheWriteTokens,
-        createdAt: this.clock(),
-      });
+      usageRows.push(usageRecord(assistant.usage));
       appendMessage(this.db, session.id, assistant);
       if (assistant.errorMessage !== undefined) {
         lastError = assistant.errorMessage;
@@ -171,8 +184,8 @@ export class TurnRunner {
         lastStop = "aborted";
         break;
       }
-      const branch = getActiveBranch(this.db, session.id);
-      const assistant = await send(requestFor(branch, this.registry.schemas(), this.systemPrompt));
+      const request = await prepare(this.registry.schemas(), this.systemPrompt);
+      const assistant = await send(request);
       lastStop = assistant.stopReason;
       finalText = assistant.text;
 
@@ -206,9 +219,9 @@ export class TurnRunner {
             ts: this.clock(),
           });
         }
-        const cappedBranch = getActiveBranch(this.db, session.id);
         const cappedSystem = `${this.systemPrompt}\n\nTool iteration limit reached. Reply with a short status and no tool calls.`;
-        const finalAssistant = await send(requestFor(cappedBranch, [], cappedSystem));
+        const cappedRequest = await prepare([], cappedSystem);
+        const finalAssistant = await send(cappedRequest);
         lastStop = finalAssistant.stopReason;
         finalText = finalAssistant.text;
         break;
@@ -277,5 +290,42 @@ export class TurnRunner {
     };
     if (lastError !== undefined) result.error = lastError;
     return result;
+  }
+
+  /**
+   * `/compact`: summarize older history now, regardless of the budget.
+   * The provider call gets its own usage row under a fresh turn id.
+   */
+  async compactNow(sessionId: string, signal: AbortSignal): Promise<string> {
+    const session = getSession(this.db, sessionId);
+    if (session === undefined) throw new Error(`session not found: ${sessionId}`);
+    const outcome = await compactSession({
+      db: this.db,
+      session,
+      config: this.config,
+      provider: this.provider,
+      signal,
+      logger: this.logger,
+      clock: this.clock,
+    });
+    if (outcome.usage !== undefined) {
+      recordUsageRows(this.db, [
+        {
+          sessionId,
+          turnId: this.makeId("turn"),
+          provider: this.config.agent.provider,
+          model: this.config.agent.model,
+          inputTokens: outcome.usage.inputTokens,
+          outputTokens: outcome.usage.outputTokens,
+          cacheReadTokens: outcome.usage.cacheReadTokens,
+          cacheWriteTokens: outcome.usage.cacheWriteTokens,
+          createdAt: this.clock(),
+        },
+      ]);
+    }
+    if (outcome.compacted) {
+      return `compacted ${outcome.summarizedEntries ?? 0} entries into a summary (kept ${outcome.keptEntries ?? 0})`;
+    }
+    return `nothing to compact: ${outcome.reason}`;
   }
 }
