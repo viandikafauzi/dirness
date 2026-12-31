@@ -105,5 +105,6 @@ export function buildRequest(input: BuildRequestInput): StreamRequest {
     messages: toProviderMessages(input.entries, input.session.source, input.timezone),
     tools: input.tools,
     maxOutputTokens: input.maxOutputTokens,
+    sessionId: input.session.id,
   };
 }

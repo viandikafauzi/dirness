@@ -18,6 +18,8 @@ export interface StreamRequest {
   messages: ProviderMessage[];
   tools: readonly ToolSchema[];
   maxOutputTokens: number;
+  /** Dirness session id; adapters use it for session-affinity headers (D31). */
+  sessionId?: string;
 }
 
 export type ProviderEvent =

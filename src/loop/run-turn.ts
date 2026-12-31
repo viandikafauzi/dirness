@@ -7,6 +7,7 @@ import { newId } from "../platform/random.ts";
 import type { Db } from "../platform/sqlite.ts";
 import type { Provider, StreamRequest } from "../providers/types.ts";
 import { appendMessage, getActiveBranch, getSession, type ActiveBranch } from "../sessions/store.ts";
+import { recordUsageRows, type UsageRecord } from "../sessions/usage.ts";
 import { ApprovalGate, type ApprovalAsk } from "../tools/approvals.ts";
 import { createCoreTools } from "../tools/core.ts";
 import { ReadTracker } from "../tools/read-tracker.ts";
@@ -120,6 +121,7 @@ export class TurnRunner {
     let finalText = "";
     let lastError: string | undefined;
     const usage: TurnUsage = { inputTokens: 0, outputTokens: 0, cacheReadTokens: 0, cacheWriteTokens: 0 };
+    const usageRows: UsageRecord[] = [];
 
     const requestFor = (
       branch: ActiveBranch,
@@ -145,6 +147,17 @@ export class TurnRunner {
         usage.cacheReadTokens += assistant.usage.cacheReadTokens ?? 0;
         usage.cacheWriteTokens += assistant.usage.cacheWriteTokens ?? 0;
       }
+      usageRows.push({
+        sessionId: session.id,
+        turnId,
+        provider: this.config.agent.provider,
+        model: this.config.agent.model,
+        inputTokens: assistant.usage?.inputTokens,
+        outputTokens: assistant.usage?.outputTokens,
+        cacheReadTokens: assistant.usage?.cacheReadTokens,
+        cacheWriteTokens: assistant.usage?.cacheWriteTokens,
+        createdAt: this.clock(),
+      });
       appendMessage(this.db, session.id, assistant);
       if (assistant.errorMessage !== undefined) {
         lastError = assistant.errorMessage;
@@ -249,6 +262,7 @@ export class TurnRunner {
       iterations += 1;
     }
 
+    recordUsageRows(this.db, usageRows);
     emit({
       type: "turn_end",
       stopReason: lastStop,

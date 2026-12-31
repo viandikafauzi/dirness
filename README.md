@@ -2,7 +2,7 @@
 
 Dika's personal agent harness for a Raspberry Pi 4B. One process, eight core tools, self-writing skills and memory, scheduled work, a small extension API, and two gateways: Telegram and web. The name means "dika's harness".
 
-**Status:** Phase 1 done — SQLite schema, sessions, loop, read/write/edit/bash. Next session starts at `docs/PLAN.md` Phase 2.
+**Status:** Phase 2 done — real OpenAI-compatible and Anthropic providers, streaming, retry, usage rows. Next session starts at `docs/PLAN.md` Phase 3.
 
 ## What dirness is
 

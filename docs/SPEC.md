@@ -415,6 +415,7 @@ The loop consumes only these events. Wire-format details stay inside the adapter
 ### 11.2 OpenAI-compatible adapter (`kind = "openai"`)
 
 - `POST <base_url>/chat/completions`, `Authorization: Bearer <key>`, body `{model, messages, tools, tool_choice:"auto", stream:true, max_tokens, stream_options:{include_usage:true}}`.
+- When the `base_url` host is `opencode.ai` or a subdomain, also send `x-opencode-session: <session id>` (a `oneshot_...` fallback when no session id is present); OpenCode rejects requests without it (D31).
 - System prompt as first `system` message; assistant tool calls as `tool_calls`; tool results as `role:"tool"` with `tool_call_id`.
 - SSE parsing: `data: ` lines. Deltas carry `choices[0].delta.content` or `delta.tool_calls[]` (index, id, function.name, function.arguments fragments). Final chunk carries `finish_reason` and optionally `usage`.
 - Stop reason map: `stop`→`end_turn`, `tool_calls`→`tool_calls`, `length`→`length`, `content_filter`→`content_filter`.
@@ -422,6 +423,7 @@ The loop consumes only these events. Wire-format details stay inside the adapter
 ### 11.3 Anthropic adapter (`kind = "anthropic"`)
 
 - `POST <base_url>/messages`, headers `x-api-key`, `anthropic-version: 2023-06-01`, `content-type: application/json`. Body `{model, system:[{type:"text", text, cache_control?:{type:"ephemeral"}}], messages, tools, max_tokens, stream:true}`.
+- OpenCode hosts (`opencode.ai` or a subdomain) also get `x-opencode-session: <session id>` (D31).
 - System prompt is one text block with one `cache_control` breakpoint when `providers.<name>.prompt_cache` is true (default true).
 - Events map: `content_block_start` tool_use → `toolcall_start`; `content_block_delta` `text_delta` → `text_delta`, `input_json_delta` → `toolcall_delta`; `content_block_stop` → `toolcall_end`; `message_delta` stop_reason → finish; usage from `message_start` and `message_delta`.
 - Stop reason map: `end_turn`/`stop_sequence`→`end_turn`, `tool_use`→`tool_calls`, `max_tokens`→`length`, `refusal`→`content_filter`.

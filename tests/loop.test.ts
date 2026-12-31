@@ -52,6 +52,7 @@ describe("runTurn loop", () => {
       const first = h.provider.requests[0] as (typeof h.provider.requests)[number];
       expect(first.system).toContain("You are dirness");
       expect(first.tools.map((tool) => tool.name)).toEqual(["read", "write", "edit", "bash"]);
+      expect(first.sessionId).toBe(sessionId);
       // Tool schemas and system prompt are identical every request.
       expect(h.provider.requests[1]?.tools).toEqual(first.tools);
       expect(h.provider.requests[1]?.system).toBe(first.system);
@@ -151,6 +152,49 @@ describe("runTurn loop", () => {
       expect(assistant.text).toBe("partial ");
       expect(events.some((event) => event.type === "turn_end" && event.stopReason === "aborted")).toBe(true);
       expect(events.some((event) => event.type === "turn_start")).toBe(true);
+    } finally {
+      await h.cleanup();
+    }
+  });
+
+  test("usage rows are batched at turn end, one per provider call", async () => {
+    const h = await makeHarness({ configText: '[agent]\nprovider = "testp"\nmodel = "m1"\n' });
+    try {
+      const sessionId = bindCliSession(h);
+      h.provider
+        .enqueueToolCalls([{ name: "bash", arguments: { command: "echo hi" } }], {
+          usage: { inputTokens: 10, outputTokens: 2, cacheReadTokens: 3 },
+        })
+        .enqueueText("done", { usage: { inputTokens: 20, outputTokens: 4 } });
+      const result = await h.runner.run({ sessionId, text: "usage", signal: new AbortController().signal });
+      expect(result.usage).toEqual({ inputTokens: 30, outputTokens: 6, cacheReadTokens: 3, cacheWriteTokens: 0 });
+
+      const rows = h.db
+        .query(
+          "SELECT session_id, turn_id, provider, model, input_tokens, output_tokens, cache_read_tokens, cache_write_tokens FROM usage ORDER BY id",
+        )
+        .all() as Array<Record<string, unknown>>;
+      expect(rows).toHaveLength(2);
+      expect(rows[0]).toEqual({
+        session_id: sessionId,
+        turn_id: result.turnId,
+        provider: "testp",
+        model: "m1",
+        input_tokens: 10,
+        output_tokens: 2,
+        cache_read_tokens: 3,
+        cache_write_tokens: 0,
+      });
+      expect(rows[1]).toMatchObject({
+        session_id: sessionId,
+        turn_id: result.turnId,
+        provider: "testp",
+        model: "m1",
+        input_tokens: 20,
+        output_tokens: 4,
+        cache_read_tokens: 0,
+        cache_write_tokens: 0,
+      });
     } finally {
       await h.cleanup();
     }

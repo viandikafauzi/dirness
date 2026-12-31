@@ -349,3 +349,13 @@ Ask Dika with options before adding any of these.
 - `dirness run` ensures the home directories and opens (creating) the database like `serve` does.
 
 **Rejected:** forcing a read-back after `write`; leaving the `length` path uncounted.
+
+## D31 — OpenCode hosts get an `x-opencode-session` affinity header
+
+**Status:** Accepted as proposed default. **By:** proposed default (needed for Dika's opencode-go provider smoke test).
+
+**Decision:** `StreamRequest` carries the dirness session id. When a provider's `base_url` host is `opencode.ai` or a subdomain, both built-in adapters send `x-opencode-session: <session id>` (or a `oneshot_...` value when there is no session). Other hosts get no extra header. OpenCode Go rejects requests without the header with HTTP 400 `MissingSessionID`.
+
+**Why:** opencode-go is Dika's configured provider; the relay requires it and pins prompt cache affinity by it.
+
+**Rejected:** requiring a static header in config; hardcoding only on an `opencode-go` provider name (custom profile names also need it).
