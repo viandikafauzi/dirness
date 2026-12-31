@@ -29,6 +29,17 @@ export function isAbsolutePath(p: string): boolean {
   return nodePath.isAbsolute(p);
 }
 
+/** Relative path from `from` to `to` (may contain .. segments). */
+export function pathRelative(from: string, to: string): string {
+  return nodePath.relative(from, to);
+}
+
+/** True when `candidate` is the root itself or lexically inside it. */
+export function isPathInside(root: string, candidate: string): boolean {
+  const rel = nodePath.relative(root, candidate);
+  return rel === "" || (!rel.startsWith("..") && !nodePath.isAbsolute(rel));
+}
+
 /**
  * Expand a leading `~` and resolve relative paths against `base`.
  * `home` defaults to the OS home directory.

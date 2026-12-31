@@ -2,6 +2,7 @@ import { describe, expect, test } from "bun:test";
 import { mkdir } from "node:fs/promises";
 import * as path from "node:path";
 import { runCli } from "../src/main.ts";
+import { openDatabase } from "../src/platform/sqlite.ts";
 import { makeTempDir, writeConfig, writeFileAt } from "./helpers.ts";
 
 describe("runCli", () => {
@@ -27,6 +28,11 @@ describe("runCli", () => {
         await mkdir(path.join(tmp.dir, dir), { recursive: true });
       }
       await writeFileAt(path.join(tmp.dir, "secrets.toml"), "", 0o600);
+      const db = openDatabase(path.join(tmp.dir, "dirness.db"), {
+        synchronous: "normal",
+        wal_autocheckpoint_pages: 512,
+      });
+      db.close();
 
       const lines: string[] = [];
       const code = await runCli(["doctor"], {
@@ -38,6 +44,7 @@ describe("runCli", () => {
       expect(lines.some((line) => line.startsWith("ok version"))).toBe(true);
       expect(lines.some((line) => line.startsWith("ok config"))).toBe(true);
       expect(lines.some((line) => line.startsWith("ok secrets"))).toBe(true);
+      expect(lines.some((line) => line.startsWith("ok sqlite") && line.includes("integrity=ok"))).toBe(true);
       expect(lines.some((line) => line.startsWith("warn dir"))).toBe(false);
       expect(lines.at(-1)).toBe("doctor ok");
     } finally {

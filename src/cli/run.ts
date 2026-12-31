@@ -1,0 +1,166 @@
+import type { Config } from "../config/types.ts";
+import { ensureHomeDirs, resolveDirnessHome, resolvePaths, type HomePaths } from "../config/home.ts";
+import { ConfigError, loadConfig } from "../config/load.ts";
+import { loadSecrets, SecretsError } from "../config/secrets.ts";
+import { createLogger, type Logger } from "../platform/log.ts";
+import { askLine } from "../platform/stdio.ts";
+import { closeDatabase, openDatabase, type Db } from "../platform/sqlite.ts";
+import { createProviderForAgent } from "../providers/registry.ts";
+import type { Provider } from "../providers/types.ts";
+import { deleteBinding, resolveBinding } from "../sessions/store.ts";
+import { TurnRunner } from "../loop/run-turn.ts";
+import type { ApprovalAsk } from "../tools/approvals.ts";
+import type { ApprovalDecision } from "../types.ts";
+import type { CliIo } from "./io.ts";
+
+export interface ParsedRun {
+  session: string;
+  newSession: boolean;
+  prompt: string;
+}
+
+export function parseRunArgs(argv: string[]): { ok: true; value: ParsedRun } | { ok: false; error: string } {
+  let session = "default";
+  let newSession = false;
+  const positional: string[] = [];
+  for (let i = 0; i < argv.length; i += 1) {
+    const arg = argv[i] as string;
+    if (arg === "--new") {
+      newSession = true;
+      continue;
+    }
+    if (arg === "--session") {
+      const value = argv[i + 1];
+      if (value === undefined || value.startsWith("--")) return { ok: false, error: "--session needs a value" };
+      session = value;
+      i += 1;
+      continue;
+    }
+    if (arg.startsWith("--session=")) {
+      const value = arg.slice("--session=".length);
+      if (value === "") return { ok: false, error: "--session needs a value" };
+      session = value;
+      continue;
+    }
+    if (arg === "--") {
+      positional.push(...argv.slice(i + 1));
+      break;
+    }
+    if (arg.startsWith("--")) return { ok: false, error: `unknown option ${arg}` };
+    positional.push(arg);
+  }
+  const prompt = positional.join(" ").trim();
+  if (prompt === "") return { ok: false, error: "missing prompt" };
+  return { ok: true, value: { session, newSession, prompt } };
+}
+
+/** The CLI approval prompt: full command/args on stderr, one line from stdin. */
+export const cliAsk: ApprovalAsk = async (request): Promise<ApprovalDecision> => {
+  const lines = ["", "[dirness] approval needed", `tool: ${request.tool}`];
+  if (typeof request.args.command === "string") {
+    lines.push(`command: ${request.args.command}`);
+  } else {
+    lines.push(`args: ${JSON.stringify(request.args)}`);
+  }
+  const answer = await askLine(lines.join("\n") + "\nallow? [y] once  [a] always  [n] deny > ");
+  if (answer === null) return "deny";
+  const choice = answer.trim().toLowerCase();
+  if (choice === "y" || choice === "yes") return "allow_once";
+  if (choice === "a" || choice === "always") return "always";
+  return "deny";
+};
+
+export interface OneShotOptions {
+  db: Db;
+  config: Config;
+  paths: HomePaths;
+  logger: Logger;
+  provider: Provider;
+  ask: ApprovalAsk;
+  session: string;
+  newSession: boolean;
+  prompt: string;
+  out: (line: string) => void;
+  err: (line: string) => void;
+  signal?: AbortSignal;
+}
+
+/** Run one turn on `cli:<session>` and print the final text. */
+export async function runOneShot(options: OneShotOptions): Promise<number> {
+  const key = `cli:${options.session}`;
+  if (options.newSession) deleteBinding(options.db, key);
+  const { session } = resolveBinding(options.db, key, "cli", {
+    model: options.config.agent.model,
+    provider: options.config.agent.provider,
+  });
+  const runner = new TurnRunner({
+    db: options.db,
+    config: options.config,
+    paths: options.paths,
+    logger: options.logger,
+    provider: options.provider,
+    ask: options.ask,
+  });
+  const result = await runner.run({
+    sessionId: session.id,
+    text: options.prompt,
+    signal: options.signal ?? new AbortController().signal,
+  });
+  if (result.text !== "") options.out(result.text);
+  if (result.stopReason === "error" || result.stopReason === "aborted") {
+    if (result.error !== undefined) options.err(`dirness: ${result.error}`);
+    return 1;
+  }
+  return 0;
+}
+
+export async function cmdRun(argv: string[], io: CliIo = {}): Promise<number> {
+  const env = io.env ?? process.env;
+  const out = io.out ?? ((line: string) => {
+    process.stdout.write(line + "\n");
+  });
+  const err = io.err ?? ((line: string) => {
+    process.stderr.write(line + "\n");
+  });
+
+  const parsed = parseRunArgs(argv);
+  if (!parsed.ok) {
+    err(`dirness run: ${parsed.error}`);
+    return 2;
+  }
+
+  try {
+    const home = resolveDirnessHome(env);
+    const loaded = loadConfig({ home, env });
+    const { store } = loadSecrets(home, env);
+    const paths = resolvePaths(home, loaded.config.agent.workspace);
+    await ensureHomeDirs(paths);
+    const db = openDatabase(paths.dbFile, loaded.config.storage);
+    try {
+      const provider = createProviderForAgent(loaded.config, store);
+      const logger = createLogger({ level: loaded.config.log.level });
+      return await runOneShot({
+        db,
+        config: loaded.config,
+        paths,
+        logger,
+        provider,
+        ask: cliAsk,
+        session: parsed.value.session,
+        newSession: parsed.value.newSession,
+        prompt: parsed.value.prompt,
+        out,
+        err,
+      });
+    } finally {
+      closeDatabase(db);
+    }
+  } catch (error) {
+    if (error instanceof ConfigError || error instanceof SecretsError) {
+      err(`dirness run: ${error.message}`);
+      return 2;
+    }
+    err(`dirness run: ${error instanceof Error ? error.message : String(error)}`);
+    return 1;
+  }
+}

@@ -4,6 +4,7 @@ import { loadSecrets, type SecretStore } from "../config/secrets.ts";
 import type { Config } from "../config/types.ts";
 import { statSyncOrNull } from "../platform/fs.ts";
 import { bunVersion, runtimeArch } from "../platform/runtime.ts";
+import { inspectDatabase } from "../platform/sqlite.ts";
 import { VERSION } from "../version.ts";
 
 export interface DoctorOptions {
@@ -88,6 +89,22 @@ export async function runDoctor(options: DoctorOptions = {}): Promise<number> {
 
   if (options.network) {
     out("skip network: provider adapters are not built yet");
+  }
+
+  try {
+    const dbStat = statSyncOrNull(paths.dbFile);
+    if (dbStat === null) {
+      ok(`sqlite ${paths.dbFile} (missing; created on first serve)`);
+    } else {
+      const info = inspectDatabase(paths.dbFile);
+      if (info.integrity === "ok") {
+        ok(`sqlite ${paths.dbFile} schema=${info.schemaVersion} integrity=ok`);
+      } else {
+        fail(`sqlite ${paths.dbFile} integrity=${info.integrity}`);
+      }
+    }
+  } catch (error) {
+    fail(`sqlite ${paths.dbFile} ${error instanceof Error ? error.message : String(error)}`);
   }
 
   if (failures === 0) {

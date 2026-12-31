@@ -1,0 +1,109 @@
+import { formatTimestamp, resolvedTimeZone } from "../platform/clock.ts";
+import type { ProviderMessage, StreamRequest } from "../providers/types.ts";
+import type {
+  Session,
+  SessionEntry,
+  SessionSource,
+  StoredMessage,
+  ToolSchema,
+  UserMessage,
+} from "../types.ts";
+
+export interface SystemPromptInput {
+  workspace: string;
+  home: string;
+  /** Rendered `## Skills` section (phase 4); empty for now. */
+  skillsBlock?: string;
+}
+
+/** The frozen base system prompt (SPEC 10.1). No memory, date, or clock. */
+export function buildSystemPrompt(input: SystemPromptInput): string {
+  const sections = [
+    "You are dirness, Dika's personal agent running on a Raspberry Pi 4B.",
+    "Tone: direct, concise, no filler. Answer in the user's language.",
+    [
+      "Environment:",
+      `- Linux aarch64 (arm64). Workspace: ${input.workspace}. Runtime home: ${input.home}.`,
+      "- One process on the Pi. The workspace is the working directory for bash and the root for file tools.",
+    ].join("\n"),
+    [
+      "How to work:",
+      "- Read a file before changing it. Use read to inspect, write to create or replace, edit to change one exact occurrence.",
+      "- Use bash for everything else. Every bash command is approved outside the model; a denied command returns an error and you should adapt.",
+      "- File writes are confined to the workspace. Skills and memory directories are readable only.",
+      "- Do not claim work you did not run; report command failures honestly.",
+    ].join("\n"),
+  ];
+  if (input.skillsBlock !== undefined && input.skillsBlock.trim() !== "") sections.push(input.skillsBlock);
+  return sections.join("\n\n");
+}
+
+/** Render a stored user message the deterministic way SPEC 10.2 defines. */
+export function renderUserText(message: UserMessage, source: SessionSource, timezone?: string): string {
+  const zone = resolvedTimeZone(timezone);
+  const stamp = `[${formatTimestamp(message.ts, timezone)} ${zone}, ${source}]`;
+  const parts = [stamp];
+  if (message.context !== undefined && message.context.trim() !== "") parts.push(message.context);
+  parts.push(message.text);
+  return parts.join("\n\n");
+}
+
+export function toProviderMessages(
+  entries: SessionEntry[],
+  source: SessionSource,
+  timezone?: string,
+): ProviderMessage[] {
+  const messages: ProviderMessage[] = [];
+  for (const entry of entries) {
+    if (entry.type !== "message") continue;
+    const message = entry.data as StoredMessage;
+    if (message.role === "user") {
+      messages.push({ role: "user", text: renderUserText(message, source, timezone) });
+    } else if (message.role === "assistant") {
+      if (message.text === "" && message.toolCalls.length === 0) continue;
+      messages.push({
+        role: "assistant",
+        text: message.text,
+        toolCalls: message.toolCalls.map((call) => ({
+          id: call.id,
+          name: call.name,
+          arguments: call.rawArguments ?? JSON.stringify(call.arguments),
+        })),
+      });
+    } else {
+      messages.push({
+        role: "toolResult",
+        toolCallId: message.toolCallId,
+        toolName: message.toolName,
+        content: message.content,
+        isError: message.isError,
+      });
+    }
+  }
+  return messages;
+}
+
+export interface BuildRequestInput {
+  session: Session;
+  entries: SessionEntry[];
+  systemPrompt: string;
+  tools: readonly ToolSchema[];
+  model: string;
+  maxOutputTokens: number;
+  timezone?: string;
+  compactionSummary?: string;
+}
+
+export function buildRequest(input: BuildRequestInput): StreamRequest {
+  let system = input.systemPrompt;
+  if (input.compactionSummary !== undefined && input.compactionSummary !== "") {
+    system += `\n\n## Earlier conversation summary\n\n${input.compactionSummary}`;
+  }
+  return {
+    model: input.model,
+    system,
+    messages: toProviderMessages(input.entries, input.session.source, input.timezone),
+    tools: input.tools,
+    maxOutputTokens: input.maxOutputTokens,
+  };
+}

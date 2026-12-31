@@ -336,3 +336,16 @@ Ask Dika with options before adding any of these.
 - `dirness doctor` creates nothing: missing directories are warnings and `dirness serve` creates them.
 - `/learn <text>` sends a turn with an adapted Hermes learn prompt (dirness tools: `read`, `skill_manage`) and marks the combined review due after the turn.
 - The Telegram update offset lives in `meta`, so a restart does not re-handle old updates.
+
+## D30 — Phase 1 default clarifications
+
+**Status:** Accepted as proposed defaults. **By:** proposed default.
+
+**Decision:** Small choices made while building the loop and tools:
+
+- A successful `write` marks the target as read for the session, so a following `edit` needs no separate `read`.
+- A `length` stop increments the tool-iteration counter before continuing, so repeated truncated tool calls cannot loop forever (the SPEC § 7 pseudocode's `continue` would otherwise skip the increment).
+- The final tools-off status request after `max_tool_iterations` appends one sentence to the request's system prompt ("Tool iteration limit reached. Reply with a short status and no tool calls.") without storing a user message.
+- `dirness run` ensures the home directories and opens (creating) the database like `serve` does.
+
+**Rejected:** forcing a read-back after `write`; leaving the `length` path uncounted.

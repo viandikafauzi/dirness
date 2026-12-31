@@ -1,4 +1,6 @@
 import { runDoctor } from "./cli/doctor.ts";
+import type { CliIo } from "./cli/io.ts";
+import { cmdRun } from "./cli/run.ts";
 import { VERSION } from "./version.ts";
 
 const USAGE = `dirness — Dika's personal agent harness
@@ -17,13 +19,9 @@ commands:
   --version, --help
 `;
 
-export interface CliOptions {
-  env?: NodeJS.ProcessEnv;
-  out?: (line: string) => void;
-  err?: (line: string) => void;
-}
+export type CliOptions = CliIo;
 
-export async function runCli(argv: string[], options: CliOptions = {}): Promise<number> {
+export async function runCli(argv: string[], options: CliIo = {}): Promise<number> {
   const env = options.env ?? process.env;
   const out = options.out ?? ((line: string) => {
     process.stdout.write(line + "\n");
@@ -49,8 +47,9 @@ export async function runCli(argv: string[], options: CliOptions = {}): Promise<
   switch (command) {
     case "doctor":
       return runDoctor({ env, network: rest.includes("--network"), out });
-    case "serve":
     case "run":
+      return cmdRun(rest, { env, out, err });
+    case "serve":
     case "chat":
     case "skills":
     case "sessions":
