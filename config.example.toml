@@ -74,6 +74,10 @@ enabled = true
 # [extensions.hello]
 # greeting = "hi"
 
+[storage]
+synchronous = "normal"           # normal | full; full adds an fsync per commit (slow on SD)
+wal_autocheckpoint_pages = 512   # WAL pages (4 KiB) before a checkpoint; ~2 MiB
+
 [telegram]
 enabled = true
 token = "telegram_bot"           # secret name

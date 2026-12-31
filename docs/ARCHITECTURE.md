@@ -245,10 +245,13 @@ Because every part of the rendered history comes from immutable rows, the prefix
 ## 6. SQLite access
 
 - `src/platform/sqlite.ts` owns `bun:sqlite`; everything else uses typed store functions.
-- One connection in the process. Writes run inside `db.transaction(...)`. A message entry + its `message_search` row are one transaction.
+- One connection in the process. On open: `journal_mode=wal`, `synchronous=NORMAL` unless `[storage].synchronous="full"`, `busy_timeout=5000`, `foreign_keys=ON`, `wal_autocheckpoint = [storage].wal_autocheckpoint_pages` (default 512 pages, ~2 MiB). No fsync per commit in the default mode.
+- Writes run inside `db.transaction(...)`. A message entry + its `message_search` row are one transaction and commit immediately before the next model call or tool action. Per-turn metadata (`usage` rows, `skill_usage` bumps) accumulates in memory and is flushed in one transaction at turn end. A crash loses at most that turn's metadata.
+- Memory reads are cached: `memory/files.ts` holds `MEMORY.md` and `USER.md` in process memory, stats each per user turn, reloads on mtime change, and snapshots both into the user entry. Requests never re-read the files.
 - Schema DDL in `src/platform/sqlite/migrations/001_init.sql`; migrations are forward-only, applied by `PRAGMA user_version`; a migration that fails rolls back and the process refuses to start.
 - `entries` is the source of truth for transcripts. `message_search` is derived; `dirness doctor` can rebuild it from `entries` if it drifts.
-- Large tool results are files under `tool-output/<session-id>/<toolCallId>.txt`; the `toolResult` row stores the inline head/tail + path. Deleting a session deletes its `tool-output` folder.
+- Large tool results are files under `tool-output/<session-id>/<toolCallId>.txt`; the `toolResult` row stores the inline head/tail + path. Deleting a session deletes its `tool-output` folder. The database stores no blobs.
+- No automatic `VACUUM` and no integrity scan at boot; `dirness doctor` runs the checks on demand.
 
 ## 7. Extensions
 

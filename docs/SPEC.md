@@ -437,7 +437,7 @@ The loop consumes only these events. Wire-format details stay inside the adapter
 
 ### 12.1 One SQLite database
 
-- File: `$DIRNESS_HOME/dirness.db`, opened with `bun:sqlite`, WAL mode, `busy_timeout` 5000 ms, foreign keys on, `synchronous = NORMAL`.
+- File: `$DIRNESS_HOME/dirness.db`, opened with `bun:sqlite`. Pragmas: `journal_mode = WAL`, `synchronous = NORMAL` (configurable to `full` via `[storage]`), `busy_timeout = 5000`, `foreign_keys = ON`, `wal_autocheckpoint = 512` pages (~2 MiB, via `[storage]`). No `fsync` per commit in the default mode.
 - Schema version: `PRAGMA user_version`, forward-only migrations in `src/platform/sqlite/migrations/`.
 - One writer: the process. No other process opens the file except the CLI commands, which wait on the busy timeout.
 
@@ -461,6 +461,8 @@ Tables (v1):
 - A session is a row in `sessions` plus entries in `entries`. The active branch is the chain from the latest entry (`max seq`) up `parent_id`; v1 writes linear chains only, the fields leave branching possible later.
 - Projection: load the branch entries ordered by `seq`; find the latest `compaction` type entry; if present, active history starts with its summary followed by every message entry after `firstKeptEntryId`; otherwise all message entries.
 - Every entry and its `message_search` row are written in one transaction before the next model call or tool action. A failed write aborts the turn.
+- Write batching: transcript entries, their `message_search` rows, and approval rows commit immediately, because the next step depends on them. Per-turn metadata (`usage` rows and `skill_usage` bumps) is collected in memory and committed in one transaction when the turn ends. A crash can lose that turn's metadata, never a committed transcript entry.
+- Memory reads: `MEMORY.md` and `USER.md` are kept in process memory and re-read only when their file mtime changes. A turn snapshots them once into its user entry; later model calls in the same turn read the stored snapshot, not the files.
 - Bindings resolve `tg:<chat>`, `web:main`, `cli:<id>` to a session id. A binding with no session creates one on the next message. `/new` removes the binding; the session stays in the database until deleted.
 - Delete session (`dirness sessions delete <id>`, web Sessions view): removes the session row (cascade entries), its search rows, its `usage` rows? Usage rows keep a nullable session reference? Simpler: keep usage rows with the session id string; they are statistical. Tool-output folder removed.
 - `state` JSON files are gone. Everything listed in 12.1 is SQLite. Markdown files stay for skills (`skills/`) and memory (`memory/`); tool output stays on disk (`tool-output/`).
@@ -469,7 +471,7 @@ Tables (v1):
 
 - No automatic retention sweep in v1. Sessions, entries, and usage rows stay until deleted by command, web, or `/new` + delete.
 - `dirness sessions list` shows size (entry count, bytes of data) and last activity.
-- `dirness doctor` runs `PRAGMA integrity_check` and `PRAGMA foreign_key_check` and reports row counts per table.
+- `dirness doctor` runs `PRAGMA integrity_check` and `PRAGMA foreign_key_check`, and reports row counts and the database file size. No automatic `VACUUM`; deleted pages are reused by SQLite. Boot does not run these scans.
 
 ### 12.4 Scheduler
 
@@ -520,11 +522,11 @@ Tables (v1):
 
 One TOML file at `$DIRNESS_HOME/config.toml`, full shape in `config.example.toml`. Every key has a default; a missing file uses defaults and errors on the first turn if no provider is configured. Unknown keys are a startup error naming file and key. Values that look like secrets (prefix `sk-`, Telegram token shape, 40+ random chars) in a key that names a secret are rejected at load.
 
-Sections: `[agent]`, `[providers.<name>]`, `[context]`, `[memory]`, `[tools]`, `[tools.bash]`, `[skills]`, `[review]`, `[delegate]`, `[cron]`, `[extensions]`, `[telegram]`, `[web]`, `[log]`.
+Sections: `[agent]`, `[providers.<name>]`, `[context]`, `[memory]`, `[tools]`, `[tools.bash]`, `[skills]`, `[review]`, `[delegate]`, `[cron]`, `[extensions]`, `[storage]`, `[telegram]`, `[web]`, `[log]`.
 
 ## 15. Process model and operations
 
-- `dirness serve` boot order: config → secrets → directories → SQLite open + migrate + integrity check → skills scan → memory files → providers registry → extensions load → tools registry + schema freeze → session/queue services → scheduler if enabled jobs → Telegram poller if enabled → web server if enabled → signal handlers. Print one ready line with version, port, gateway states, skill count, extension count, job count.
+- `dirness serve` boot order: config → secrets → directories → SQLite open + migrate (no full integrity scan; `dirness doctor` does that) → skills scan → memory files → providers registry → extensions load → tools registry + schema freeze → session/queue services → scheduler if enabled jobs → Telegram poller if enabled → web server if enabled → signal handlers. Print one ready line with version, port, gateway states, skill count, extension count, job count.
 - No fixed-interval tickers. Event-driven only:
   - Telegram long-poll loop (`getUpdates` with 25 s timeout) holds one outbound request while idle.
   - Web server sleeps on the socket.
@@ -548,6 +550,26 @@ Sections: `[agent]`, `[providers.<name>]`, `[context]`, `[memory]`, `[tools]`, `
 | Boot peak | recorded; must fit a 128 MB soft limit with room |
 
 Targets are from Nouride's published arm64 measurements (59-67 MB idle, 64 MB cgroup floor, 80 MB on a Pi Zero 2 W) as a sanity bound, not a promise. Every recorded number names host, build, and method.
+
+### 16.1 Storage I/O profile (estimates, verify on the Pi)
+
+The SD card is the slowest part of the device. The design keeps writes small and rare. Numbers here are estimates from the schema and message sizes, not Pi measurements yet.
+
+| Operation | When | Estimated writes |
+|---|---|---|
+| Entry + FTS row (user/assistant/toolResult; only text messages hit FTS) | each step, one transaction | 2-20 KB per entry; ~10-100 KB per typical turn with 2-5 tool results |
+| Per-turn metadata (`usage`, `skill_usage`) | once at turn end, one transaction | < 2 KB |
+| Memory file read | once per user turn (stat; read only on mtime change) | 0 after boot; files total <= 3.6 KB, served from page cache |
+| Memory file write | only when the model or review edits | <= 3.6 KB plus temp file, atomic rename |
+| Tool output spill | only when a result exceeds 20,000 chars | full output written once to a file, outside the DB |
+| WAL checkpoint | automatic every 512 pages (~2 MiB) | ~2 MiB written back to the main DB file |
+| Approval / cron rows | event only | a few hundred bytes |
+
+At 50 turns a day with typical tool use this is roughly 5-15 MB of database writes a day, about 2-5 GB a year before card-controller and filesystem overhead. Even a modest card's rated endurance is tens of TBW, so total bytes are not the risk. The risk is random small writes and fsync stalls, which the defaults avoid: WAL with `synchronous = NORMAL` means no fsync per commit; the tradeoff is that a power cut can drop the last few transactions while the database stays consistent. `[storage] synchronous = "full"` buys per-commit durability at the cost of an fsync on every write, which is slow on a card.
+
+What would make it heavy, and is deliberately excluded: blobs in SQLite (tool output lives in files), an FTS index over tool results (only user and assistant text is indexed), per-read usage writes (batched at turn end), a full integrity scan at boot (only `dirness doctor`), automatic `VACUUM`, and `synchronous = FULL` as a default.
+
+On the Pi, use an A1/A2 or high-endurance card rather than a bundled card; a USB SSD holding `DIRNESS_HOME` is the strongest option (Pi 4 USB 3.0). No code change is needed, point `DIRNESS_HOME` at the SSD.
 
 ## 17. Error and failure behavior
 

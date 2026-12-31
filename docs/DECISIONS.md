@@ -248,3 +248,13 @@ Extensions may add more at boot. Adding a ninth core tool requires a new entry i
 - Skill consolidation/archive pass; supporting-file writes via `skill_manage`.
 
 Ask Dika with options before adding any of these.
+
+## D23 — Storage I/O profile for the SD card
+
+**Status:** Accepted as proposed default. **By:** proposed default (requested check by Dika: memory and SQLite must not bottleneck the Pi's SD-card storage).
+
+**Decision:** The database runs in WAL mode with `synchronous = NORMAL` (configurable to `full`), `busy_timeout = 5000`, `foreign_keys = ON`, and `wal_autocheckpoint = 512` pages (~2 MiB). No `fsync` per commit by default. Transcript entries, their FTS5 `message_search` rows, and approval rows commit immediately in their own transactions; per-turn metadata (`usage` rows, `skill_usage` bumps) is batched into one transaction at turn end. `MEMORY.md` and `USER.md` are cached in process memory, stat-checked per user turn, and snapshotted once into the user entry; model calls in a turn do not re-read them. FTS5 indexes user and assistant text only, never tool results or context snapshots. Large tool output goes to files, never database blobs. No automatic `VACUUM`; no integrity scan at boot (`dirness doctor` only).
+
+**Why:** On a Pi 4B the SD card is the slowest part: random small writes and fsync latency hurt, while total bytes are tiny. Estimates from the schema (not yet measured on the Pi): a typical turn writes ~10-100 KB, 50 turns a day is ~5-15 MB/day, ~2-5 GB/year, far inside any card's rated write endurance; the risk is fsync stalls and cheap-card failure, not wear. WAL + `NORMAL` removes per-commit fsync and keeps the DB consistent (a power cut can drop the last few transactions). Batching per-turn metadata removes one write per tool read or provider call. Caching and snapshotting memory makes memory cost zero reads per model iteration after the turn snapshot. The tradeoff is explicit: `[storage] synchronous = "full"` gives per-commit durability for an fsync on every write. Recommended hardware: an A1/A2 or high-endurance card, or better a USB SSD holding `DIRNESS_HOME` (Pi 4 USB 3.0).
+
+**Rejected:** `synchronous = FULL` as default (slow on card); FTS over tool results (large, duplicated writes); storing tool output as SQLite BLOBs; per-read skill usage writes; automatic VACUUM; full integrity check at boot (reads the whole DB on every start).

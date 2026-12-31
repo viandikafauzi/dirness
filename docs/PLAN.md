@@ -23,7 +23,7 @@ Acceptance check:
 
 Scope:
 - `src/types.ts` with the shapes in ARCHITECTURE § 3.
-- `src/platform/sqlite.ts`: open with WAL, busy timeout, foreign keys, `user_version` migration runner; `001_init.sql` with every table in SPEC § 12.1 (all tables up front, including memory/search/cron/approval/grant/usage, so later phases add behavior not schema churn; new columns go in later migrations).
+- `src/platform/sqlite.ts`: open with WAL, busy timeout, foreign keys, `synchronous = NORMAL`, `wal_autocheckpoint = 512`, `user_version` migration runner; `001_init.sql` with every table in SPEC § 12.1 (all tables up front, including memory/search/cron/approval/grant/usage, so later phases add behavior not schema churn; new columns go in later migrations).
 - `src/sessions/store.ts`: create session, append entry in a transaction (entry + search row for user/assistant text), load branch projection, bindings get/set/delete, `/new` semantics.
 - `src/tools/`: `read`, `write`, `edit`, `bash` with jail, read-before-write, atomic writes, env allowlist, timeout, output cap, spill file.
 - `src/tools/run-tool.ts`: validate → before hook seam (no extensions yet) → approval gate (CLI stdin prompt for now; grants table) → execute → after hook seam → cap/spill.
@@ -38,6 +38,7 @@ Acceptance check (tests with fake provider + temp home + real SQLite):
 - `bash` approval: deny → `isError` tool result, loop continues; `always` grant skips the next identical command; different command asks again.
 - `length` stop with tool calls runs none and returns error results per call; `max_tool_iterations` path makes one tools-off call.
 - Abort mid-stream stores partial assistant text with `stopReason: "aborted"`.
+- SQLite pragmas after open: `journal_mode=wal`, `synchronous=1` (normal), `foreign_keys=1`, `wal_autocheckpoint=512`; a temp-home config override changes the checkpoint and synchronous values.
 - Commit: `feat(phase-1): sqlite sessions, loop, core tools`.
 
 ## Phase 2 — Real providers, streaming, retries
@@ -51,6 +52,7 @@ Scope:
 Acceptance check:
 - Unit tests against a local fake HTTP server (not the fake Provider) prove both adapters parse SSE fixtures: text deltas, streamed tool-call JSON fragments, finish reasons, usage; Anthropic system block has one cache_control by default.
 - A fake server returns 429 with `Retry-After: 0`, then success: one retry, turn completes. 500 three times: turn ends with readable error naming the profile. Error after a text delta: no retry, partial text stored.
+- Usage rows are written at turn end in the batched metadata transaction (one row per provider call), not per provider call in flight; a fake provider reports usage and the `usage` table rows match.
 - One manual smoke against a real provider key outside tests; note provider/model in commit body (no secrets).
 - Commit: `feat(phase-2): openai and anthropic streaming adapters`.
 
@@ -178,7 +180,7 @@ Acceptance check:
 Scope:
 - `deploy/dirness.service` final; README install steps in `docs/INSTALL.md` (build, copy, systemd, config, first run); `dirness doctor --network`.
 - Build arm64 binary, install on the Pi 4B, configure a provider + Telegram + web token, run definition-of-done script (SPEC § 20).
-- Measure per SPEC § 16: idle RSS (Telegram + web connected), cold start, idle CPU/wakeups (no jobs and one job), per-turn RSS over 20 turns, disk writes per turn; record host, build, method, runs, spread under `docs/measurements/2026-…md`.
+- Measure per SPEC § 16: idle RSS (Telegram + web connected), cold start, idle CPU/wakeups (no jobs and one job), per-turn RSS over 20 turns, disk writes per turn (`/proc/<pid>/io` `write_bytes`, `/proc/<pid>/io` `wchar`, database growth, WAL checkpoint count) against the SPEC § 16.1 estimates; record host, build, method, runs, spread under `docs/measurements/2026-…md`.
 - Tune only from measurements; any change appends a decision or updates defaults with numbers.
 
 Acceptance check:
