@@ -29,7 +29,65 @@ Nothing else is ruled out silently. Every open question and every decided defaul
 4. `docs/PLAN.md` — build order with acceptance checks per phase.
 5. `docs/PRIOR-ART.md` — what was taken from Pi and Hermes, with source pointers.
 
-Contributor and agent rules are in `docs/SPEC.md` § 19.
+`AGENTS.md` holds the working rules for an agent in this repo. `docs/OPERATIONS.md` is the
+step-by-step runbook. Contributor and agent rules also live in `docs/SPEC.md` § 19.
+
+## How to do things (agent-first)
+
+Exact commands to run; more in `AGENTS.md` and `docs/OPERATIONS.md`. Bun lives at `~/.bun/bin/bun`;
+export it in every new shell.
+
+```bash
+export PATH="$HOME/.bun/bin:$PATH"
+
+# check: typecheck + tests (48 pass at phase 2)
+bun run check
+
+# build the one arm64 binary and check it runs
+bun run build
+./dist/dirness --version
+
+# doctor (validates config, secrets presence, dirs, SQLite)
+./dist/dirness doctor
+
+# bootstrap a runtime home, then edit config.toml and secrets.toml (mode 0600)
+mkdir -p ~/.dirness && chmod 700 ~/.dirness
+cp config.example.toml ~/.dirness/config.toml
+DIRNESS_HOME=~/.dirness ./dist/dirness doctor
+
+# run one turn on cli:default (add --new or --session <id>)
+./dist/dirness run --new "Reply with exactly: OK"
+
+# benchmark a command: wall, RSS, tree RSS, CPU, disk delta
+python3 bench/bench.py --name dirness-cli --runs 5 --warmup 1 -- \
+  ./dist/dirness run --new "Reply with exactly: OK"
+```
+
+Current surface (phases 0–2): config + secrets, `doctor`, SQLite + sessions, the turn loop,
+`read`/`write`/`edit`/`bash` with approval gate, OpenAI-compatible and Anthropic streaming
+providers with retry, usage rows. Not built yet: `serve`, `chat`, `skills`, `memory`,
+`delegate`, `schedule`, extensions, Telegram, web — those commands exit 1 for now.
+
+Minimum provider config for a real turn (opencode-go example; the key value goes in
+`secrets.toml` as `opencode_go` or `DIRNESS_SECRET_OPENCODE_GO`, never in `config.toml`):
+
+```toml
+[agent]
+provider = "opencode-go"
+model = "deepseek-v4.1-flash"
+context_window = 128000
+max_output_tokens = 256
+
+[providers.opencode-go]
+kind = "openai"
+base_url = "https://opencode.ai/zen/go/v1"
+api_key = "opencode_go"          # secret NAME, not the value
+
+[telegram]
+enabled = false                  # gateways are built in phases 9–10
+[web]
+enabled = false
+```
 
 ## Other files
 
@@ -37,6 +95,10 @@ Contributor and agent rules are in `docs/SPEC.md` § 19.
 - `deploy/dirness.service` — systemd unit for the Pi.
 - `LICENSE` — MIT.
 - `THIRD_PARTY_NOTICES.md` — prior art and license notices.
+- `AGENTS.md` — rules for an agent building/changing dirness.
+- `docs/OPERATIONS.md` — the agent runbook (bootstrap, run, test, benchmark, troubleshoot).
+- `bench/bench.py` — wall/RSS/CPU/disk benchmark runner; raw rows in `bench/results/`.
+- `docs/measurements/2026-12-31-dirness-vs-hermes.md` — first benchmark vs barebone Hermes.
 
 ## Runtime home
 

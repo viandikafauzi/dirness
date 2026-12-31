@@ -1,0 +1,5 @@
+{"wall_ms": 1267.2, "peak_rss_mb": 12.9, "peak_tree_rss_mb": 12.9, "max_processes": 1, "cpu_ms": 184.9, "exit_code": 0, "stdout": "", "stderr": "", "name": "provider-raw", "run": 1}
+{"wall_ms": 1599.9, "peak_rss_mb": 12.7, "peak_tree_rss_mb": 12.7, "max_processes": 1, "cpu_ms": 183.4, "exit_code": 0, "stdout": "", "stderr": "", "name": "provider-raw", "run": 2}
+{"wall_ms": 1559.6, "peak_rss_mb": 12.9, "peak_tree_rss_mb": 12.9, "max_processes": 1, "cpu_ms": 188.2, "exit_code": 0, "stdout": "", "stderr": "", "name": "provider-raw", "run": 3}
+{"wall_ms": 1218.0, "peak_rss_mb": 12.9, "peak_tree_rss_mb": 12.9, "max_processes": 1, "cpu_ms": 219.3, "exit_code": 0, "stdout": "", "stderr": "", "name": "provider-raw", "run": 4}
+{"wall_ms": 1263.9, "peak_rss_mb": 12.9, "peak_tree_rss_mb": 12.9, "max_processes": 1, "cpu_ms": 180.5, "exit_code": 0, "stdout": "", "stderr": "", "name": "provider-raw", "run": 5}

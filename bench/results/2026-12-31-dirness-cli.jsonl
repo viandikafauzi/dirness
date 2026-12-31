@@ -1,0 +1,5 @@
+{"wall_ms": 1886.2, "peak_rss_mb": 35.6, "cpu_ms": 215.1, "exit_code": 0, "stdout": "OK", "stderr": "", "disk_delta_bytes": 0, "name": "dirness-cli", "run": 1}
+{"wall_ms": 2088.6, "peak_rss_mb": 35.8, "cpu_ms": 219.0, "exit_code": 0, "stdout": "OK", "stderr": "", "disk_delta_bytes": 0, "name": "dirness-cli", "run": 2}
+{"wall_ms": 2141.9, "peak_rss_mb": 35.6, "cpu_ms": 220.7, "exit_code": 0, "stdout": "OK", "stderr": "", "disk_delta_bytes": 0, "name": "dirness-cli", "run": 3}
+{"wall_ms": 1549.1, "peak_rss_mb": 35.5, "cpu_ms": 223.1, "exit_code": 0, "stdout": "OK", "stderr": "", "disk_delta_bytes": 0, "name": "dirness-cli", "run": 4}
+{"wall_ms": 1914.4, "peak_rss_mb": 35.7, "cpu_ms": 189.3, "exit_code": 0, "stdout": "OK", "stderr": "", "disk_delta_bytes": 0, "name": "dirness-cli", "run": 5}
