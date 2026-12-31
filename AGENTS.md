@@ -28,12 +28,13 @@ Written to be executed, not browsed. Follow it literally; Dika reviews the diff.
 
 ```bash
 export PATH="$HOME/.bun/bin:$PATH"   # Bun 1.5.0, pinned in .bun-version
-bun run check                        # tsc --noEmit + bun test (113 pass at phase 11)
+bun run check                        # tsc --noEmit + bun test (119 pass)
 bun run build                        # arm64: bun build --compile --target=bun-linux-arm64 src/main.ts --outfile dist/dirness
 bun build --compile src/main.ts --outfile dist/dirness-host  # x86 dev smoke build; never shipped
 ./dist/dirness-host --version
 DIRNESS_HOME=~/.dirness ./dist/dirness-host doctor              # read-only checks
 DIRNESS_HOME=~/.dirness ./dist/dirness-host doctor --network    # provider + Telegram checks
+sh install.sh --help                 # installer; the curl one-liner serves the same script
 ```
 
 - The arm64 binary cannot run on an x86 dev box; use `dist/dirness-host` for local compiled-binary
@@ -46,8 +47,18 @@ DIRNESS_HOME=~/.dirness ./dist/dirness-host doctor --network    # provider + Tel
 - Manual real turn: see `docs/OPERATIONS.md`; export the key, never put it in argv/config/docs.
 - Installed Pi verification: `scripts/pi-verify.sh`; Pi measurements: `bench/measure-pi.py`
   (pending result file `docs/measurements/2026-12-31-pi-serve.md`).
+- `install.sh` is the single-liner installer (POSIX sh, no prompts, arm64 only). It downloads the
+  latest GitHub Release assets `dirness-linux-arm64`, its `.sha256`, and `config.example.toml`,
+  verifies the checksum, installs to `$DIRNESS_INSTALL_DIR` (default `~/.local/bin`), and creates
+  missing `~/.dirness/config.toml` and `secrets.toml` without overwriting. `tests/install.test.ts`
+  drives it against local `Bun.serve` fixtures and PATH shims. Release: push a `v*` tag matching
+  `package.json`; `.github/workflows/release.yml` runs `bun run check`, builds arm64, and publishes
+  the release assets. Never publish an x86 asset (D01, D42).
 
 ## Where code goes
+
+- `install.sh` — single-liner installer. `.github/workflows/release.yml` — tag-triggered release build
+  and publish. `tests/install.test.ts` — installer behavior tests.
 
 - `src/platform/` — the ONLY place importing `Bun.*` or `node:*` (fs, path, clock, log, timers,
   spawn, stdio, sqlite, random, hash, `http.ts` for `Bun.serve` + embedded `web/` text assets).

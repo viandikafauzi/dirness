@@ -1,187 +1,215 @@
 # Install dirness on a Raspberry Pi 4B
 
-Target: Raspberry Pi 4B, 64-bit Raspberry Pi OS / Debian 12 (aarch64), systemd. Production runs a
-single compiled binary; Bun is only needed to build and test. Build on the Pi itself or an arm64
-host; an x86 dev box can typecheck/test but cannot run the arm64 binary.
+This tutorial takes a Raspberry Pi 4B from a fresh 64-bit Raspberry Pi OS install to a running dirness with Telegram and the web app.
 
-## 1. Build and verify
+You need:
 
-On the machine that builds the binary:
+- A Raspberry Pi 4B with 64-bit Raspberry Pi OS (aarch64) and SSH access.
+- An API key for an OpenAI-compatible or Anthropic-compatible provider. The examples use opencode-go.
+- For Telegram, a bot token from @BotFather and your numeric Telegram user id.
 
-```bash
-cd dirness
-export PATH="$HOME/.bun/bin:$PATH"
-bun run check     # tsc --noEmit + bun test (113 pass at phase 11)
-bun run build     # -> dist/dirness (bun-linux-arm64)
-file dist/dirness
-```
+## 1. Install the binary
 
-Copy the binary to the Pi (from the build host):
+Run this on the Pi:
 
 ```bash
-scp dist/dirness pi@<pi-host>:~/.local/bin/dirness
-ssh pi@<pi-host> 'chmod 755 ~/.local/bin/dirness'
+curl -fsSL https://raw.githubusercontent.com/viandikafauzi/dirness/main/install.sh | sh
 ```
 
-If you build on the Pi itself, `bun run build` writes `dist/dirness` and you can copy it to
-`~/.local/bin/dirness`. On an x86 dev box `bun build --compile src/main.ts --outfile dist/dirness-host`
-makes a throwaway host binary for smoke tests; never ship it.
+The script downloads the latest arm64 release, verifies its SHA-256, runs it once to check that it executes, and replaces `~/.local/bin/dirness` in one rename. Then it creates `~/.dirness/` (mode 0700) and, only when they do not exist, `config.toml` from the release's `config.example.toml` and an empty `secrets.toml` (mode 0600). Rerunning the command upgrades the binary and leaves your config, secrets, and data alone.
 
-## 2. Runtime home, config, secrets
+The script ends with a doctor report. On a fresh install, doctor fails until you add a provider and secrets. That is expected.
 
-On the Pi:
+If `~/.local/bin` is not on your PATH, the script prints the export line to add to `~/.profile`:
 
 ```bash
-mkdir -p ~/.dirness && chmod 700 ~/.dirness
-cp ~/.local/bin/../../path/to/config.example.toml ~/.dirness/config.toml 2>/dev/null || true
-chmod 600 ~/.dirness/config.toml
+export PATH="$HOME/.local/bin:$PATH"
 ```
 
-Use `config.example.toml` from the repo as the starting point (copy it from the checkout or keep
-one next to the binary). A minimal real configuration with both gateways:
+## 2. Configure a provider and model
+
+Edit `~/.dirness/config.toml`. This is a complete minimal configuration:
 
 ```toml
 [agent]
 provider = "opencode-go"
 model = "deepseek-v4.1-flash"
 context_window = 128000
-max_output_tokens = 256
+max_output_tokens = 4096
 
 [providers.opencode-go]
 kind = "openai"
 base_url = "https://opencode.ai/zen/go/v1"
-api_key = "opencode_go"          # secret NAME, never the value
+api_key = "opencode_go"
 
 [telegram]
 enabled = true
-token = "telegram_bot"           # secret NAME
-allow_users = [123456789]        # your numeric Telegram user id
+token = "telegram_bot"
+allow_users = [123456789]
 
 [web]
 enabled = true
-bind = "127.0.0.1"               # keep loopback; use an SSH tunnel or reverse proxy
-port = 8787
-token = "web"                    # secret NAME
-
-[log]
-level = "info"
+token = "web"
 ```
 
-Secrets live in `~/.dirness/secrets.toml` (mode 0600) or `DIRNESS_SECRET_<NAME>` environment
-variables; env wins over the file. The file is a flat table of secret names:
+Every key not shown takes its default. `config.example.toml` lists every key with a comment.
+
+- `api_key`, `telegram.token`, and `web.token` hold secret names, never secret values.
+- Set `allow_users` to your numeric Telegram user id. Message @userinfobot to see your id. An empty list accepts nobody.
+- Set `[telegram] enabled = false` if you do not want the Telegram gateway, and `[web] enabled = false` to turn off the web app.
+- Remove any `[providers.<name>]` table you do not use, or the doctor check for that provider's secret fails. `config.example.toml` ships with two provider tables.
+- For opencode-go on `opencode.ai` hosts, the required session affinity header is added automatically.
+
+## 3. Add secrets
+
+Edit `~/.dirness/secrets.toml`. The installer created it with mode 0600. Put one line per secret name:
+
+```toml
+opencode_go = "your provider key"
+telegram_bot = "123456789:AA..."   # from @BotFather
+web = "a long random token"
+```
+
+Generate the web token with `openssl rand -hex 32`. The browser sends that value as its bearer token; the token field in `config.toml` stays `"web"`.
+
+Secret values never belong in `config.toml`, and the loader rejects them there. Environment variables win over the file: `DIRNESS_SECRET_OPENCODE_GO`, `DIRNESS_SECRET_TELEGRAM_BOT`, and `DIRNESS_SECRET_WEB` override the same names.
+
+## 4. Verify the install
 
 ```bash
-install -m 600 /dev/null ~/.dirness/secrets.toml
-# one line per secret, for example:
-# opencode_go = "<the provider key>"
-# telegram_bot = "<token from @BotFather>"
-# web = "<a long random string; this is the browser bearer token>"
+dirness doctor --network
 ```
 
-The loader rejects secret values inside `config.toml`; `doctor` and logs show names only.
+Expect every line to start with `ok` and the last line to be `doctor ok`. `doctor` is read-only. `--network` calls the provider's `/models` endpoint and Telegram's `getMe` when Telegram is enabled. It never prints secret values.
 
-## 3. First run and doctor
+Run one turn:
 
 ```bash
-DIRNESS_HOME=~/.dirness ~/.local/bin/dirness doctor
-DIRNESS_HOME=~/.dirness ~/.local/bin/dirness doctor --network
+dirness run --new "Reply with exactly: OK"
 ```
 
-`doctor` creates nothing. It checks config validity, secret presence, directories, skill and
-extension counts, SQLite `integrity_check` plus `foreign_key_check`, row counts and database file
-size, and the cron job count. `--network` additionally checks the agent provider's `/models`
-endpoint (openai/anthropic auth headers, opencode affinity header) and validates the Telegram bot
-token with `getMe`. Expected tail: `doctor ok`, exit 0.
-
-Run one real turn before installing the service:
+Expect `OK` on stdout. For an interactive terminal session:
 
 ```bash
-DIRNESS_HOME=~/.dirness ~/.local/bin/dirness run --new "Reply with exactly: OK"
+dirness chat
 ```
 
-## 4. Install the systemd unit
+## 5. Open the web app
+
+The web server binds `127.0.0.1:8787` by default. From your laptop, forward the port:
 
 ```bash
-sudo cp deploy/dirness.service /etc/systemd/system/dirness.service
-sudoedit /etc/systemd/system/dirness.service   # change /home/pi and User=pi to your account
-sudo systemctl daemon-reload
-sudo systemctl enable --now dirness
-journalctl -u dirness -f
+ssh -L 8787:127.0.0.1:8787 pi@<pi-host>
 ```
 
-The unit runs `dirness serve` with `Environment=DIRNESS_HOME=/home/pi/.dirness`, restarts on
-failure, and relies on the default `KillMode=control-group` so shutdown stops the scheduler, the
-Telegram long poll, the web server, and aborts an active turn before exit. Look for one ready line
-in the journal:
+Open `http://127.0.0.1:8787` and paste the `web` secret value into the token panel. The app has five views: Chat, Sessions, Skills, Memory, and Usage.
+
+## 6. Connect Telegram
+
+Start the process in the foreground to test both gateways:
+
+```bash
+dirness serve
+```
+
+Expect one ready line:
 
 ```
 dirness 0.1.0 ready port=8787 telegram=on web=on skills=0 extensions=0 jobs=0
 ```
 
-`port` is the real bound web port, `telegram`/`web` are on/off states, and the trailing counts are
-loaded skills, loaded extensions, and enabled cron jobs. Memory tuning lines in the unit are
-commented out; only set `MemoryHigh`/`MemoryMax` after measuring (docs/SPEC.md section 16).
+Message your bot from the allowlisted account. Slash commands: `/status`, `/new`, `/compact`, `/stop`, `/skills`, `/learn`, `/help`. Tool approvals arrive as buttons labelled Allow once, Always allow, and Deny. Press Ctrl+C to stop the foreground process.
 
-## 5. Smoke checks after the service is up
+## 7. Run dirness as a service
 
-- Web (from your laptop through an SSH tunnel, because the port binds loopback):
-  `ssh -L 8787:127.0.0.1:8787 pi@<pi-host>`, open `http://127.0.0.1:8787`, paste the `web` secret
-  into the token panel, send a message, open Sessions, Skills, Memory, and Usage.
-- Telegram: message the bot from an allowed account; check `/status`, a tool turn with approval
-  buttons or `/approve` `/deny`, `/new`, `/skills`, `/learn`.
-- Cron: ask the model to `schedule create` a prompt job or a shell job; confirm it fires, check
-  `journalctl -u dirness`, and remove it with `schedule remove`.
-- `scripts/pi-verify.sh` (below) runs the read-only definition-of-done checks and prints the
-  manual checklist.
-
-## 6. Update the binary
+Install the systemd unit:
 
 ```bash
-scp dist/dirness pi@<pi-host>:~/.local/bin/dirness.new
-ssh pi@<pi-host> 'chmod 755 ~/.local/bin/dirness.new && mv ~/.local/bin/dirness.new ~/.local/bin/dirness && sudo systemctl restart dirness'
-journalctl -u dirness -n 30
+curl -fsSL https://raw.githubusercontent.com/viandikafauzi/dirness/main/deploy/dirness.service \
+  | sed -e "s|/home/pi|$HOME|g" -e "s|^User=pi\$|User=$(id -un)|" \
+  | sudo tee /etc/systemd/system/dirness.service >/dev/null
+sudo systemctl daemon-reload
+sudo systemctl enable --now dirness
+journalctl -u dirness -f
 ```
 
-Migrations are forward-only and run when the binary opens SQLite; do not downgrade a binary after
-it has migrated a database.
+Edit the unit first if you changed `DIRNESS_HOME` or installed the binary somewhere other than `~/.local/bin`.
 
-## 7. Definition of done and measurements
+Look for the ready line in the journal. The unit restarts on failure and stops the scheduler, both gateways, and the active turn on SIGTERM.
 
-SPEC section 20 checklist:
+## 8. Update
 
-1. `dirness doctor --network` exits 0 on the Pi.
-2. Binaries: `dist/dirness` (arm64) is fresh; host dev build if needed for local smoke.
-3. Tests: `bun run check` green (113 tests at phase 11).
-4. CLI: one-shot turn, chat, slash commands, approvals, skills, memory, grants, sessions.
-5. Loop: compaction, token budget, spill, review pass, delegate helpers.
-6. Telegram gateway: allowlist, chunking, typing, `/stop`, `/status`, inline approvals.
-7. Web app: five views, streaming, approval cards, session delete, usage charts/tables.
-8. Cron: single-timer scheduler, prompt + shell jobs, missed runs skipped, delivery to chat.
-9. Extensions: tools, commands, hooks, custom provider kind; `doctor` reports failures.
-10. Pi measurements (SPEC section 16): `bench/measure-pi.py` records cold start, idle RSS/CPU/
-    wakeups, per-turn RSS over 20 turns, disk writes and DB growth into
-    `bench/results/YYYY-MM-DD-pi-serve.jsonl` and a Markdown summary in `docs/measurements/`.
-    Run it on the Pi against the real home and fill in `docs/measurements/2026-12-31-pi-serve.md`
-    (currently marked pending because the measurements require the Pi hardware).
+Rerun the install one-liner, then restart the service:
 
 ```bash
-DIRNESS_BIN=~/.local/bin/dirness scripts/pi-verify.sh
-# measurement on the Pi (needs the real home and the web token in the environment):
-DIRNESS_HOME=~/.dirness DIRNESS_WEB_TOKEN='<web secret>' \
-  python3 bench/measure-pi.py --bin ~/.local/bin/dirness --runs 20 --idle-seconds 60
+curl -fsSL https://raw.githubusercontent.com/viandikafauzi/dirness/main/install.sh | sh
+sudo systemctl restart dirness
 ```
 
-## 8. Troubleshooting
+Database migrations are forward-only and run when the binary opens the database. Do not downgrade the binary after a newer one has migrated the database.
 
-- `missing secret "telegram_bot" for telegram.token` or web token at `serve` boot: add the secret
-  to `secrets.toml` (0600) or export `DIRNESS_SECRET_TELEGRAM_BOT` / `DIRNESS_SECRET_WEB`. `serve`
-  exits 2 before opening the database.
-- `doctor --network`: `HTTP 401: authentication rejected` means the provider reachable but the key
-  is wrong; `Unauthorized` from telegram means the bot token is invalid. Tokens never appear in
-  output.
-- Web returns 401: the token panel was submitted with the wrong value; the bearer token is the
-  `web` secret value, not the secret name.
-- `dirness serve: not implemented yet` is gone since phase 9; if you see it the binary is stale.
-- SQLite errors about a newer schema: the binary is older than the database; use the newer binary
-  or a fresh `DIRNESS_HOME`.
-- See `docs/OPERATIONS.md` section 8 for the rest.
+## 9. Installer options
+
+Install a specific release tag:
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/viandikafauzi/dirness/main/install.sh | sh -s -- --version v0.1.0
+```
+
+| Option | Effect |
+| --- | --- |
+| `--version <tag>` | Install a specific release tag |
+| `--from-source` | Clone the repo and build with Bun instead of downloading |
+| `--install-dir <dir>` | Binary directory, default `~/.local/bin` |
+| `-h`, `--help` | Show usage |
+
+The installer also reads `DIRNESS_HOME` (default `~/.dirness`), `DIRNESS_INSTALL_DIR` (default `~/.local/bin`), `DIRNESS_RELEASE_BASE` (download mirror), `DIRNESS_SOURCE_REF` (git ref for `--from-source`, default `main`), and `DIRNESS_REPO_URL` (git URL for `--from-source`).
+
+The installer refuses x86 and other architectures on purpose. dirness publishes the Linux arm64 binary only.
+
+## 10. Build and test from source
+
+For development on any Linux machine:
+
+```bash
+git clone https://github.com/viandikafauzi/dirness.git
+cd dirness
+export PATH="$HOME/.bun/bin:$PATH"
+bun run check     # tsc --noEmit and bun test
+bun run build     # dist/dirness (bun-linux-arm64)
+```
+
+`bun run build` cross-compiles the arm64 binary on x86. The arm64 binary cannot run on x86, so for a compiled smoke test build a throwaway host binary:
+
+```bash
+bun build --compile src/main.ts --outfile dist/dirness-host
+./dist/dirness-host --version
+```
+
+The host binary is for smoke tests only and is never released. To install from a checkout on the Pi, run `sh install.sh --from-source`.
+
+To publish a release, push a tag that matches `package.json`:
+
+```bash
+git tag v0.1.0
+git push origin v0.1.0
+```
+
+GitHub Actions checks that the tag matches the package version, runs `bun run check`, builds the arm64 binary, writes the SHA-256 file, and creates the GitHub Release with `dirness-linux-arm64`, `dirness-linux-arm64.sha256`, and `config.example.toml`.
+
+## 11. Troubleshooting
+
+| Symptom | Cause and fix |
+| --- | --- |
+| `fail secret <name> missing (...)` | Add the secret value to `~/.dirness/secrets.toml` or export `DIRNESS_SECRET_<NAME>`. |
+| `must be mode 0600` | Run `chmod 600 ~/.dirness/secrets.toml`. |
+| `HTTP 401: authentication rejected` from `doctor --network` | The provider is reachable and rejected the key. Check the secret value. |
+| `network telegram Unauthorized` | The bot token is invalid or revoked. Copy a fresh token from @BotFather. |
+| Web returns 401 | Paste the `web` secret value into the token panel, not the secret name. |
+| `unknown key "agent.foo"` | Config is strict. Fix the typo. |
+| installer: `the downloaded binary does not run on this machine` | Use 64-bit Raspberry Pi OS on aarch64. Check `uname -m`. |
+| installer: `no x86 or other build is released` | dirness publishes the Linux arm64 binary only. |
+| `database schema version N is newer than this binary supports` | The binary is older than the database. Use the newer binary or a fresh `DIRNESS_HOME`. |
+| `/compact` says nothing to compact | History already fits the keep window. |
+
+`docs/OPERATIONS.md` section 8 has the rest.

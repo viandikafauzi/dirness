@@ -400,6 +400,22 @@ Ask Dika with options before adding any of these.
 - Review request: no tools, `max_output_tokens = agent.max_output_tokens`, model `review.model || agent.model`, provider profile `review.provider || agent.provider` (a missing or broken review profile logs `review_provider_fallback` and uses the agent's provider). One usage row is written with `turn_id = "review"` under the reviewed session, provider profile name and model. The transcript is the active branch rendered as `[user]` / `[assistant]` / `[tool result: name]` blocks, keeping the newest blocks up to `review.max_input_chars` (trim marker when older blocks are dropped; an oversized newest block keeps its tail). The system block holds the instructions, the current skill index (name + description), and the rendered memory files (or `(empty)`).
 - Review reply parsing tries the full text, a fenced block, then the first balanced `{...}` object. Failure logs `review_invalid_json` and applies nothing. Ops are processed skills-first then memory; at most 4 are attempted, extras log `review_op_skipped` and are skipped. Skill patch is skipped for pinned skills and for `created_by: user` skills unless `review.allow_patch_user_skills`; delete and unknown actions are skipped. Review-created skills carry `created_by: review`; review skill usage bumps `skill_usage` and queues delta notes. Log events: `review_failed`, `review_invalid_json`, `review_op_skipped`, `review_done`.
 
+## D42 — Distribution: install.sh and GitHub Releases
+
+**Status:** Accepted. **By:** Dika (asked for a one-line install and a product README); the details below are proposed defaults.
+
+**Decision:**
+
+- `install.sh` at the repo root is the install entry point: `curl -fsSL https://raw.githubusercontent.com/viandikafauzi/dirness/main/install.sh | sh`. It is POSIX sh (runs under dash, the Pi's `/bin/sh`) and never prompts, because stdin is the script when piped from curl.
+- It validates the host at the boundary: Linux arm64 only (D01; x86 and other architectures get an error and no download). Release mode downloads `dirness-linux-arm64`, `dirness-linux-arm64.sha256`, and `config.example.toml` from the latest GitHub Release (or `--version <tag>`), verifies the SHA-256 before touching `$DIRNESS_INSTALL_DIR/dirness`, executes the downloaded file once with `--version`, then replaces the binary with an atomic rename.
+- The installer bootstraps a missing runtime home: `$DIRNESS_HOME` (default `~/.dirness`, mode 0700), `config.toml` (0600) copied from the release's `config.example.toml`, and an empty `secrets.toml` (0600). Existing files are never overwritten; a rerun replaces the binary and leaves config, secrets, and data alone. It does not edit shell rc files or install a systemd unit; the tutorial keeps the unit as a documented step.
+- `--from-source` clones the repo (`DIRNESS_SOURCE_REF`, default `main`) and builds with `bun run build` for a checkout install. `--version <tag>`, `--install-dir <dir>`, and env `DIRNESS_HOME`, `DIRNESS_INSTALL_DIR`, `DIRNESS_RELEASE_BASE`, `DIRNESS_SOURCE_REF`, `DIRNESS_REPO_URL` are supported; `DIRNESS_RELEASE_BASE` also serves mirrors and tests.
+- `.github/workflows/release.yml` runs on a `v*` tag push: `bun install --frozen-lockfile`, `bun run check`, a check that the tag equals `package.json` `version`, `bun run build`, checksum generation, then `gh release create` (or `gh release upload --clobber` when the release exists) with `dirness-linux-arm64`, `dirness-linux-arm64.sha256`, and `config.example.toml`. No x86 asset is built or published (D01).
+- `tests/install.test.ts` drives `install.sh` against a local `Bun.serve` release fixture and PATH shims (`uname`, `bun`): release install and home bootstrap, rerun idempotency, checksum mismatch, non-arm64 rejection, `--help`, and `--from-source`. `bun run check` is 119 tests after this entry.
+- README.md is a product page (pitch, one-line install, what it does, documents, development). `docs/INSTALL.md` is the install tutorial: one-liner, provider and secrets, doctor, web app, Telegram, systemd unit, update, installer options, build from source, troubleshooting.
+
+**Rejected:** manual `scp` of `dist/dirness` as the only install path; a hosted binary CDN; package-manager distribution; publishing x86 assets; an installer that prompts, edits rc files, or runs `sudo`.
+
 ## D41 — Phase 11 doctor and deployment defaults
 
 **Status:** Accepted as proposed defaults. **By:** proposed default (SPEC §5.3, §12.3, §16, §20 made concrete).

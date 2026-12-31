@@ -56,7 +56,7 @@ export PATH="$HOME/.bun/bin:$PATH"
 
 ```bash
 cd /home/pi/dirness
-bun run check          # tsc --noEmit + bun test  -> "113 pass, 0 fail" at phase 11
+bun run check          # tsc --noEmit + bun test  -> "119 pass, 0 fail"
 bun run build          # -> dist/dirness (bun-linux-arm64, ~109 MB)
 ./dist/dirness --version
 ```
@@ -66,6 +66,22 @@ with `bun build --compile src/main.ts --outfile dist/dirness-host` (never shippe
 
 `dist/` and `node_modules/` are gitignored. If `bun run build` was not run since a code change,
 run it before any manual test of `./dist/dirness`.
+
+## 2b. Install from a release (the one-liner)
+
+On a Pi with 64-bit Raspberry Pi OS:
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/viandikafauzi/dirness/main/install.sh | sh
+```
+
+Downloads the latest GitHub Release (`dirness-linux-arm64`, `.sha256`, `config.example.toml`),
+verifies the checksum, installs `~/.local/bin/dirness`, creates `~/.dirness/` (`config.toml`,
+`secrets.toml` mode 0600) only when missing, and runs `doctor`. Options: `--version <tag>`,
+`--from-source`, `--install-dir <dir>`. `tests/install.test.ts` covers it against a local fixture.
+Publish a release by pushing a tag that matches `package.json`: `git tag v0.1.0 && git push
+origin v0.1.0`. `.github/workflows/release.yml` runs `bun run check`, builds the arm64 binary,
+writes the SHA-256, and creates the GitHub Release.
 
 ## 3. Bootstrap a runtime home
 
