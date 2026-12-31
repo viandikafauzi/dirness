@@ -121,6 +121,8 @@ export interface ToolContext {
   signal: AbortSignal;
   reads: SessionReads;
   approve(input: ApprovalInput): Promise<ApprovalDecision>;
+  /** Called by `read` after a successful read (skill usage bumps ride this). */
+  onRead?(realPath: string): void;
   onUpdate?(partial: string): void;
 }
 

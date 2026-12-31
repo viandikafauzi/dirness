@@ -1,13 +1,16 @@
 import type { HomePaths } from "../config/home.ts";
 import type { Config } from "../config/types.ts";
 import { nowMs } from "../platform/clock.ts";
-import { joinPath, realPathOrNull } from "../platform/fs.ts";
+import { isPathInside, joinPath, pathRelative, realPathOrNull, realPathSync } from "../platform/fs.ts";
 import type { Logger } from "../platform/log.ts";
 import { newId } from "../platform/random.ts";
 import type { Db } from "../platform/sqlite.ts";
 import type { Provider, StreamRequest } from "../providers/types.ts";
 import { appendMessage, getSession } from "../sessions/store.ts";
-import { recordUsageRows, type UsageRecord } from "../sessions/usage.ts";
+import { insertUsageRows, recordUsageRows, type UsageRecord } from "../sessions/usage.ts";
+import { SkillDeltaLog } from "../skills/deltas.ts";
+import { renderSkillsBlock, SkillLibrary } from "../skills/store.ts";
+import { applySkillUsageEvents, SkillUsageTracker } from "../skills/usage.ts";
 import { prepareRequest, compactSession } from "./compact.ts";
 import { estimateRequestTokens, TokenScale } from "./tokens.ts";
 import { ApprovalGate, type ApprovalAsk } from "../tools/approvals.ts";
@@ -36,8 +39,10 @@ export interface TurnRunnerOptions {
   logger: Logger;
   provider: Provider;
   ask: ApprovalAsk;
-  /** Extra tools; defaults to the four core tools of this phase. */
+  /** Extra tools; defaults to the core tools for the built phases. */
   tools?: Tool[];
+  /** Resolved secret values refused in skill/memory content (phase 4+). */
+  secretValues?: string[];
   clock?: () => number;
   newId?: (prefix?: string) => string;
 }
@@ -71,6 +76,9 @@ export class TurnRunner {
   readonly approvals: ApprovalGate;
   readonly reads: ReadTracker;
   readonly systemPrompt: string;
+  readonly skills: SkillLibrary;
+  readonly skillDeltas: SkillDeltaLog;
+  readonly skillUsage: SkillUsageTracker;
   private readonly db: Db;
   private readonly config: Config;
   private readonly paths: HomePaths;
@@ -79,6 +87,7 @@ export class TurnRunner {
   private readonly clock: () => number;
   private readonly makeId: (prefix?: string) => string;
   private readonly tokenScale = new TokenScale();
+  private readonly secretValues: string[];
 
   constructor(options: TurnRunnerOptions) {
     this.db = options.db;
@@ -88,7 +97,29 @@ export class TurnRunner {
     this.provider = options.provider;
     this.clock = options.clock ?? nowMs;
     this.makeId = options.newId ?? newId;
-    this.registry = createToolRegistry(options.tools ?? createCoreTools(options.config));
+    this.secretValues = options.secretValues ?? [];
+    this.skills = new SkillLibrary({
+      skillsDir: options.paths.skillsDir,
+      maxDescriptionChars: options.config.skills.description_max_chars,
+      logger: options.logger,
+      clock: this.clock,
+    });
+    this.skillDeltas = new SkillDeltaLog();
+    this.skillUsage = new SkillUsageTracker(this.clock);
+    const skillsEnabled = options.config.skills.enabled;
+    this.registry = createToolRegistry(
+      options.tools ??
+        createCoreTools(options.config, {
+          skills: skillsEnabled
+            ? {
+                library: this.skills,
+                deltas: this.skillDeltas,
+                usage: this.skillUsage,
+                secretValues: this.secretValues,
+              }
+            : undefined,
+        }),
+    );
     this.approvals = new ApprovalGate({
       db: options.db,
       timeoutMs: options.config.tools.approval_timeout_seconds * 1000,
@@ -97,7 +128,23 @@ export class TurnRunner {
       newId: this.makeId,
     });
     this.reads = new ReadTracker();
-    this.systemPrompt = buildSystemPrompt({ workspace: options.paths.workspaceDir, home: options.paths.home });
+    this.systemPrompt = buildSystemPrompt({
+      workspace: options.paths.workspaceDir,
+      home: options.paths.home,
+      skillsBlock: skillsEnabled ? renderSkillsBlock(this.skills.list()) : undefined,
+    });
+  }
+
+  /** Bump skill usage when `read` loads a file inside a skill directory. */
+  private noteSkillRead(sessionId: string, realPath: string): void {
+    const root = realPathSync(this.paths.skillsDir) ?? this.paths.skillsDir;
+    if (!isPathInside(root, realPath)) return;
+    const relative = pathRelative(root, realPath);
+    if (relative === "") return;
+    const first = relative.split(/[\\/]/)[0];
+    if (first === undefined || first === "" || first === relative) return;
+    if (this.skills.get(first) === undefined) return;
+    this.skillUsage.noteUse(first);
   }
 
   async run(input: RunTurnInput): Promise<TurnResult> {
@@ -106,8 +153,11 @@ export class TurnRunner {
     const emit: TurnEventSink = input.emit ?? (() => undefined);
     const signal = input.signal;
     const turnId = this.makeId("turn");
+    this.skillUsage.beginTurn();
 
     const userMessage: UserMessage = { role: "user", text: input.text, ts: this.clock() };
+    const deltaNote = this.skillDeltas.pendingFor(session.id);
+    if (deltaNote !== null) userMessage.context = deltaNote;
     appendMessage(this.db, session.id, userMessage);
     emit({ type: "turn_start", turnId, sessionId: session.id });
 
@@ -243,6 +293,7 @@ export class TurnRunner {
             toolOutputDir,
             signal,
             reads,
+            onRead: (path) => this.noteSkillRead(session.id, path),
             approve: (approval) =>
               this.approvals.request(
                 {
@@ -275,7 +326,14 @@ export class TurnRunner {
       iterations += 1;
     }
 
-    recordUsageRows(this.db, usageRows);
+    const skillEvents = this.skillUsage.takeEvents();
+    if (usageRows.length > 0 || skillEvents.length > 0) {
+      const writeMetadata = this.db.transaction(() => {
+        insertUsageRows(this.db, usageRows);
+        applySkillUsageEvents(this.db, skillEvents);
+      });
+      writeMetadata();
+    }
     emit({
       type: "turn_end",
       stopReason: lastStop,

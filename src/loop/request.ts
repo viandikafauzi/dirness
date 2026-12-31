@@ -31,6 +31,11 @@ export function buildSystemPrompt(input: SystemPromptInput): string {
       "- Read a file before changing it. Use read to inspect, write to create or replace, edit to change one exact occurrence.",
       "- Use bash for everything else. Every bash command is approved outside the model; a denied command returns an error and you should adapt.",
       "- File writes are confined to the workspace. Skills and memory directories are readable only.",
+      ...(input.skillsBlock !== undefined
+        ? [
+            "- Create and fix skills with skill_manage. The skill list below is the index; read a skill before following or patching it.",
+          ]
+        : []),
       "- Do not claim work you did not run; report command failures honestly.",
     ].join("\n"),
   ];

@@ -37,6 +37,7 @@ export function createReadTool(): Tool {
       if (lines.length > 0 && lines[lines.length - 1] === "" && text.endsWith("\n")) lines.pop();
 
       ctx.reads.mark(resolved.path);
+      ctx.onRead?.(resolved.path);
 
       if (lines.length === 0) return { content: "" };
       const startIndex = offset - 1;

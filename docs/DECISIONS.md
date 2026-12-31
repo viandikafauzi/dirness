@@ -372,3 +372,16 @@ Ask Dika with options before adding any of these.
 - Compaction summary input is rendered `[user]` / `[assistant]` / `[tool result: name]` text. If it would exceed the context budget, the newest characters are kept and `compaction_input_trimmed` is logged. `tokensBefore` is the summed estimate of the active branch entries. The compaction entry stores `createdAt` in its data.
 - When the summary call fails, or the request is still over budget after compaction, the request view drops oldest messages until it fits and never starts with a non-user message (`context_dropped_messages` logged). Nothing is appended on failure.
 - Every summary provider call writes one usage row: an automatic compaction call uses the turn id it ran in; `/compact` uses a fresh turn id. `/compact` reports `compacted N entries into a summary (kept M)` or `nothing to compact: <reason>`.
+
+## D33 — Skills store and delta-note defaults
+
+**Status:** Accepted as proposed defaults. **By:** proposed default.
+
+**Decision:**
+
+- Frontmatter is a simple `key: value` block. A missing or unrecognized `created_by` is `user`; `pin: true` (or `yes`) pins. Scanning validates the name regex/length, that the directory name matches the skill name, and a non-empty single-line description within `skills.description_max_chars`; scanning does not require the trailing period, while writes (create, and patch after re-parse) do.
+- Create stores the body with one trailing newline. Patch applies one exact occurrence to the raw SKILL.md, then re-validates frontmatter and body before the atomic write.
+- A successful create marks its SKILL.md as read in the current session, so the same session can patch it without another read. Delete's approval grant payload is `stableJson({action:"delete", name})`.
+- Skill usage bumps collect in memory and join the turn's usage rows in the one metadata transaction at turn end. A `read` of any file under `skills/<name>/` bumps that skill once per turn through the tool-context `onRead` hook.
+- The delta log is per process plus a per-session marker: each session gets a consolidated `[skills index changed: +name; ~name; -name]` note (latest op per name, first-seen order) on its next user entry, then the marker advances. A session created later in the same process also receives it because the frozen prompt predates the change.
+- `dirness skills list` prints `- name: description (uses=N, patches=N[, last=YYYY-MM-DD HH:MM])`; `dirness skills show <name>` prints the raw SKILL.md.

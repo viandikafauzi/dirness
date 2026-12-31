@@ -1,6 +1,7 @@
 import { runDoctor } from "./cli/doctor.ts";
 import type { CliIo } from "./cli/io.ts";
 import { cmdRun } from "./cli/run.ts";
+import { cmdSkills } from "./cli/skills.ts";
 import { VERSION } from "./version.ts";
 
 const USAGE = `dirness — Dika's personal agent harness
@@ -49,9 +50,10 @@ export async function runCli(argv: string[], options: CliIo = {}): Promise<numbe
       return runDoctor({ env, network: rest.includes("--network"), out });
     case "run":
       return cmdRun(rest, { env, out, err });
+    case "skills":
+      return cmdSkills(rest, { env, out, err });
     case "serve":
     case "chat":
-    case "skills":
     case "sessions":
     case "grants":
       err(`dirness ${command}: not implemented yet`);

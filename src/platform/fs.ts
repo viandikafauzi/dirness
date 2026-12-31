@@ -129,3 +129,25 @@ export async function listDir(p: string): Promise<string[]> {
     throw error;
   }
 }
+
+export function listDirSync(p: string): string[] {
+  try {
+    return fs.readdirSync(p);
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") return [];
+    throw error;
+  }
+}
+
+export function realPathSync(p: string): string | null {
+  try {
+    return fs.realpathSync(p);
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") return null;
+    throw error;
+  }
+}
+
+export function isDirectory(p: string): boolean {
+  return statSyncOrNull(p)?.isDirectory() === true;
+}

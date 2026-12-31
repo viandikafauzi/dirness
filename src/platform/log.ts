@@ -11,7 +11,6 @@ export interface Logger {
   warn(event: string, fields?: Record<string, unknown>): void;
   error(event: string, fields?: Record<string, unknown>): void;
 }
-
 export interface LoggerOptions {
   level?: string;
   write?: (line: string) => void;
