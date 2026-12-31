@@ -3,7 +3,6 @@
   "use strict";
 
   const state = {
-    token: localStorage.getItem("dirness_token") || "",
     view: "chat",
     sessions: [],
     currentSessionId: null,
@@ -78,7 +77,7 @@
       state.status = await api("/api/status" + query);
       renderStatus();
     } catch (error) {
-      if (error.message !== "unauthorized") $("status-model").textContent = "status unavailable";
+      $("status-model").textContent = "status unavailable: " + error.message;
     }
   }
 
@@ -100,21 +99,12 @@
     }
   }
 
-  function showError(target, message) {
-    target.textContent = message;
-  }
-
   async function api(path, options) {
     const opts = Object.assign({}, options || {});
     const headers = Object.assign({}, opts.headers || {});
-    if (state.token) headers.Authorization = "Bearer " + state.token;
     if (opts.body && !headers["content-type"]) headers["content-type"] = "application/json";
     opts.headers = headers;
     const response = await fetch(path, opts);
-    if (response.status === 401) {
-      showAuth(true);
-      throw new Error("unauthorized");
-    }
     let payload = null;
     try {
       payload = await response.json();
@@ -128,12 +118,6 @@
     return payload;
   }
 
-  function showAuth(visible) {
-    const auth = $("auth");
-    if (visible) auth.classList.remove("hidden");
-    else auth.classList.add("hidden");
-  }
-
   function setView(view) {
     state.view = view;
     document.querySelectorAll(".view").forEach(function (section) {
@@ -144,11 +128,6 @@
     document.querySelectorAll("#tabs .tab").forEach(function (tab) {
       tab.classList.toggle("active", tab.dataset.view === view);
     });
-    if (!state.token) {
-      showAuth(true);
-      return;
-    }
-    showAuth(false);
     if (view === "chat") {
       loadSessions();
       loadStatus(state.currentSessionId);
@@ -177,7 +156,7 @@
         }
       }
     } catch (error) {
-      if (error.message !== "unauthorized") showError($("auth-error"), error.message);
+      $("status-model").textContent = "error: " + error.message;
     }
   }
 
@@ -286,7 +265,7 @@
       });
       box.scrollTop = box.scrollHeight;
     } catch (error) {
-      if (error.message !== "unauthorized") box.appendChild(el("div", "error", error.message));
+      box.appendChild(el("div", "error", error.message));
     }
   }
 
@@ -396,16 +375,9 @@
       if (state.currentSessionId) body.sessionId = state.currentSessionId;
       const response = await fetch("/api/chat", {
         method: "POST",
-        headers: {
-          Authorization: "Bearer " + state.token,
-          "content-type": "application/json",
-        },
+        headers: { "content-type": "application/json" },
         body: JSON.stringify(body),
       });
-      if (response.status === 401) {
-        showAuth(true);
-        throw new Error("unauthorized");
-      }
       if (!response.ok) {
         let detail = "HTTP " + response.status;
         try {
@@ -436,7 +408,7 @@
         }
       }
     } catch (error) {
-      if (error.message !== "unauthorized") assistant.appendChild(el("div", "error", error.message));
+      assistant.appendChild(el("div", "error", error.message));
     } finally {
       state.streaming = false;
       $("send-button").disabled = false;
@@ -455,7 +427,7 @@
       await loadStatus(payload.sessionId);
       await loadSessions();
     } catch (error) {
-      if (error.message !== "unauthorized") alert(error.message);
+      alert(error.message);
     }
   }
 
@@ -487,7 +459,7 @@
         list.appendChild(item);
       });
     } catch (error) {
-      if (error.message !== "unauthorized") alert(error.message);
+      alert(error.message);
     }
   }
 
@@ -505,7 +477,7 @@
         viewer.appendChild(list);
       }
     } catch (error) {
-      if (error.message !== "unauthorized") viewer.appendChild(el("div", "error", error.message));
+      viewer.appendChild(el("div", "error", error.message));
     }
   }
 
@@ -525,7 +497,7 @@
         container.appendChild(block);
       });
     } catch (error) {
-      if (error.message !== "unauthorized") container.appendChild(el("div", "error", error.message));
+      container.appendChild(el("div", "error", error.message));
     }
   }
 
@@ -570,7 +542,7 @@
       container.appendChild(tokenTable("by day", payload.byDay || [], "day"));
       container.appendChild(tokenTable("by model", payload.byModel || [], "model"));
     } catch (error) {
-      if (error.message !== "unauthorized") container.appendChild(el("div", "error", error.message));
+      container.appendChild(el("div", "error", error.message));
     }
   }
 
@@ -580,14 +552,6 @@
     document.querySelectorAll("#tabs .tab").forEach(function (tab) {
       tab.addEventListener("click", function () { setView(tab.dataset.view); });
     });
-    $("token-button").addEventListener("click", function () { showAuth($("auth").classList.contains("hidden")); });
-    $("auth-form").addEventListener("submit", function (event) {
-      event.preventDefault();
-      state.token = $("auth-input").value.trim();
-      localStorage.setItem("dirness_token", state.token);
-      $("auth-error").textContent = "";
-      setView(state.view);
-    });
     $("chat-form").addEventListener("submit", sendChat);
     $("new-session").addEventListener("click", newSession);
     $("chat-session").addEventListener("change", function (event) {
@@ -595,8 +559,7 @@
       loadMessages(state.currentSessionId);
     });
     $("usage-range").addEventListener("change", loadUsage);
-    if (!state.token) showAuth(true);
-    else setView("chat");
+    setView("chat");
   }
 
   document.addEventListener("DOMContentLoaded", init);

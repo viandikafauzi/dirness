@@ -683,3 +683,17 @@ Ask Dika with options before adding any of these.
 - Tests: `tests/models.test.ts` covers opencode limits and resolution errors; TUI/Telegram tests assert picker/direct model changes update `runner.modelLimits`; config tests assert legacy keys are ignored and `/config` rejects removed settings.
 
 **Rejected:** keeping configurable fallbacks (128k/4096); silently defaulting when the provider lacks limits; requiring restart after `/model`; fetching limits on every turn or storing them in `config.toml`; a provider-specific hardcoded model table.
+
+## D57 — Remove web bearer token; Tailscale access via `web.bind`
+
+**Status:** Accepted. **By:** Dika (2026-12-31: "what does it need to open the dirness using tailscale network? the random api key that serve as a secret? i don't think I need security at this point. let's remove that!").
+
+**Decision:**
+
+- Remove the web bearer token completely: `WebConfig` drops `token`; `createDefaultConfig` drops it; `config.example.toml` drops `[web] token`; the loader accepts legacy `web.token` keys and ignores them so existing homes boot; `/config` never had it; setup no longer generates or prints a web token; `secretValuesFor`, serve redaction/secret-scan, and `doctor` no longer reference `web.token`. Existing `web` entries in `secrets.toml` are harmless and unused.
+- `WebGateway` takes no `token`; all `/api/*` routes are open with no `Authorization` check or 401 path. Static assets remain open. Network exposure is the access-control boundary (loopback, Tailscale, SSH tunnel, or whatever bind the owner chooses).
+- Web UI removes the token button, auth panel, `localStorage` token, `Authorization` headers, and 401 handling; it opens straight to Chat and shows API errors inline. CSS for the auth panel and token button is removed.
+- Keep `web.bind` default `127.0.0.1` (least surprise for localhost) and document Tailscale setup: set `[web] bind = "0.0.0.0"` or the Pi's `tailscale ip -4` address, restart `dirness serve`, and open `http://<tailscale-ip>:8787` from any tailnet device; alternatively leave loopback and run Tailscale Serve. README/INSTALL/OPERATIONS call this out.
+- Tests: web gateway tests assert open API without auth and that a bogus Authorization header is ignored; setup tests assert no web secret is generated; config tests assert legacy `web.token` is ignored; static page tests assert no token UI/`dirness_token` remain.
+
+**Rejected:** keeping the token as optional (still required a key/secret step); binding `0.0.0.0` by default without asking (changes existing localhost exposure); removing `web.bind` config (Tailscale users still need to choose an interface); OAuth/Tailscale identity middleware in-app (out of scope; network provides it).

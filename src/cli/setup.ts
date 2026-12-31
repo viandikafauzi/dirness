@@ -6,7 +6,6 @@ import { loadConfig } from "../config/load.ts";
 import { loadSecrets, writeSecretValue } from "../config/secrets.ts";
 import { patchTomlRaw } from "../config/toml-edit.ts";
 import { ensureDir, readTextFile, writeTextFileAtomic } from "../platform/fs.ts";
-import { randomBytesBase64 } from "../platform/random.ts";
 import { checkTelegramToken } from "../providers/network.ts";
 
 export interface ServeSetupOptions {
@@ -97,7 +96,7 @@ async function discoverTelegramUser(
 }
 
 /**
- * Fill missing provider key, web token, Telegram token and allow_users.
+ * Fill missing provider key, Telegram token and allow_users.
  * Safe to call on every interactive `serve`: when everything is present it
  * asks nothing and touches no file.
  */
@@ -129,16 +128,6 @@ export async function ensureServeSetup(options: ServeSetupOptions): Promise<Serv
       changed = true;
       options.out(`saved secret ${profile.api_key} for provider ${config.agent.provider}`);
     }
-  }
-
-  // Web bearer token: generate and store when missing.
-  if (config.web.enabled && !hasSecret(config.web.token)) {
-    const token = randomBytesBase64(32);
-    await writeSecretValue(loadedSecrets.file, config.web.token, token);
-    addedSecrets.add(config.web.token);
-    changed = true;
-    options.out(`generated web token and saved it as secret "${config.web.token}" in ${loadedSecrets.file}`);
-    options.out(`web token: ${token}`);
   }
 
   // Telegram: token first, then allow_users (auto-discovered from a message).

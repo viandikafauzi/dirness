@@ -78,7 +78,6 @@ export async function startServe(options: StartServeOptions = {}): Promise<Serve
   const config = loaded.config;
   const { store } = loadSecrets(home, env);
   if (config.telegram.enabled) requireSecret(store, config.telegram.token, "telegram.token");
-  if (config.web.enabled) requireSecret(store, config.web.token, "web.token");
 
   const paths = resolvePaths(home, config.agent.workspace, config.extensions.dir);
   await ensureHomeDirs(paths);
@@ -92,7 +91,7 @@ export async function startServe(options: StartServeOptions = {}): Promise<Serve
       if (value !== undefined && value.length >= 8) redact.push(value);
     }
   }
-  for (const name of [config.telegram.token, config.web.token]) {
+  for (const name of [config.telegram.token]) {
     if (name !== "") {
       const value = store.get(name);
       if (value !== undefined && value.length >= 8) redact.push(value);
@@ -102,7 +101,6 @@ export async function startServe(options: StartServeOptions = {}): Promise<Serve
   const secretValues = store.valuesForScan([
     ...Object.values(config.providers).map((provider) => provider.api_key),
     config.telegram.token,
-    config.web.token,
   ]);
 
   const extensions = await loadExtensions({
@@ -220,9 +218,7 @@ export async function startServe(options: StartServeOptions = {}): Promise<Serve
 
   let web: WebGateway | null = null;
   if (config.web.enabled) {
-    const webToken = store.get(config.web.token) ?? "";
     web = new WebGateway({
-      token: webToken,
       db,
       config,
       logger,

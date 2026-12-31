@@ -3,6 +3,7 @@ import { mkdir } from "node:fs/promises";
 import * as path from "node:path";
 import { parseServeArgs, isSystemdService } from "../src/cli/serve.ts";
 import { runCli } from "../src/main.ts";
+import { VERSION } from "../src/version.ts";
 import { openDatabase } from "../src/platform/sqlite.ts";
 import { makeTempDir, writeConfig, writeFileAt } from "./helpers.ts";
 
@@ -50,7 +51,7 @@ describe("runCli", () => {
     const lines: string[] = [];
     const code = await runCli(["--version"], { out: (line) => lines.push(line) });
     expect(code).toBe(0);
-    expect(lines[0]).toBe("dirness 0.1.0");
+    expect(lines[0]).toBe(`dirness ${VERSION}`);
   });
 
   test("unknown command exits 2", async () => {
@@ -103,7 +104,7 @@ describe("runCli", () => {
       });
       expect(code).toBe(1);
       expect(lines.some((line) => line.includes("fail secret telegram_bot missing"))).toBe(true);
-      expect(lines.some((line) => line.includes("fail secret web missing"))).toBe(true);
+      expect(lines.some((line) => line.includes("web"))).toBe(false);
       expect(lines.at(-1)).toContain("doctor found");
     } finally {
       await tmp.cleanup();

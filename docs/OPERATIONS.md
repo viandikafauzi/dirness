@@ -20,7 +20,7 @@ is stated. Repo root: `/home/pi/dirness`. Runtime home: `~/.dirness` (override `
 - Approvals: "Always allow" is directory-scoped per tool (`grants.payload` = real workspace dir),
   so bash/schedule/skill delete are allowed in that workspace and re-ask in another directory.
   Telegram approval messages are edited in place with the outcome and buttons removed.
-- `dirness serve` on a TTY runs interactive setup for missing provider key, web token, Telegram
+- `dirness serve` on a TTY runs interactive setup for missing provider key, Telegram
   bot token (getMe) and `allow_users` (getUpdates discovery or typed id); `--setup` forces the
   Telegram prompt. Non-TTY keeps exit 2 on missing gateway secrets.
 - Config + secrets loading, SQLite (all v1 tables), sessions/entries/FTS, the turn loop with
@@ -46,7 +46,7 @@ is stated. Repo root: `/home/pi/dirness`. Runtime home: `~/.dirness` (override `
   key), `src/gateways/telegram.ts` (long poll, allowlist, plain chunked replies, typing action
   every 4 s, inline approval buttons, callback queries, `/approve` `/deny`, shared slash
   commands, offset in `meta`). `dirness serve` handles SIGTERM/SIGINT.
-- Web: `src/gateways/web.ts` (bearer auth before `/api/*`, NDJSON turn stream, approval endpoint,
+- Web: `src/gateways/web.ts` (open API with no bearer auth, NDJSON turn stream, approval endpoint,
   sessions/skills/memory/usage endpoints, delete session, static assets embedded via
   `src/platform/http.ts` `Bun.serve` wrapper), `web/index.html`, `web/app.js`, `web/style.css`
   (five views: Chat, Sessions, Skills, Memory, Usage; vanilla JS; no external resources).
@@ -95,8 +95,8 @@ Downloads the latest GitHub Release (`dirness-linux-arm64`, `.sha256`, `config.e
 verifies the checksum, installs `~/.local/bin/dirness`, creates `~/.dirness/` (`config.toml`,
 `secrets.toml` mode 0600) only when missing, and runs `doctor`. Options: `--version <tag>`,
 `--from-source`, `--install-dir <dir>`. `tests/install.test.ts` covers it against a local fixture.
-Publish a release by pushing a tag that matches `package.json`: `git tag v0.1.0 && git push
-origin v0.1.0`. `.github/workflows/release.yml` runs `bun run check`, builds the arm64 binary,
+Publish a release by pushing a tag that matches `package.json`: `git tag v0.1.1 && git push
+origin v0.1.1`. `.github/workflows/release.yml` runs `bun run check`, builds the arm64 binary,
 writes the SHA-256, and creates the GitHub Release.
 
 ## 3. Bootstrap a runtime home
@@ -286,14 +286,13 @@ Unknown ids exit 1; usage errors exit 2. All of these ensure the home dirs and o
 DIRNESS_HOME=~/.dirness ./dist/dirness serve                # on a TTY: prompts for missing setup first
 DIRNESS_HOME=~/.dirness ./dist/dirness serve --setup        # force the Telegram prompt even if disabled
 DIRNESS_HOME=~/.dirness ./dist/dirness serve --yolo         # auto-approve every gated tool call
-# ready line on stdout: dirness 0.1.0 ready port=8787 telegram=on web=on skills=0 extensions=0 jobs=0
+# ready line on stdout: dirness 0.1.1 ready port=8787 telegram=on web=on skills=0 extensions=0 jobs=0
 ```
 
-- Interactive setup on a TTY before boot: missing provider `api_key` secret is asked; a missing web
-  token secret is generated (32-byte base64url) and printed once; a missing Telegram bot token is
+- Interactive setup on a TTY before boot: missing provider `api_key` secret is asked; a missing Telegram bot token is
   asked and checked with `getMe` (empty skips and writes `telegram.enabled = false`); if
   `telegram.allow_users` is empty it asks you to send a private message to the bot (discovers your
-  id via `getUpdates` for up to 20 s) or type your numeric id. When everything is present it asks
+  id via `getUpdates` for up to 20 s) or type your numeric id. There is no web token (D57). When everything is present it asks
   nothing and makes no network call. Non-TTY (systemd) keeps the old behavior: missing enabled
   gateway secret exits 2.
 - Boot order: config, secrets (enabled gateway secrets must exist or exit 2), dirs, SQLite +
@@ -316,10 +315,11 @@ DIRNESS_HOME=~/.dirness ./dist/dirness serve --yolo         # auto-approve every
   `Restart=on-failure` starts a fresh process (loading a newly updated binary/config); outside
   systemd it spawns a detached `selfCommand()` copy and exits 0. The machine is never rebooted.
   `/model`, `/thinking`, `/reasoning` work from Telegram when serve passes `configFile` (it does); `/model` with no arguments sends an inline keyboard of models queried from the active provider, and clicking one saves it through `setConfigValue`.
-- Web: `web.bind:web.port` (default `127.0.0.1:8787`), bearer token = the `web` secret value for
-  all `/api/*` routes, static app at `/`. `POST /api/chat` streams NDJSON `TurnEvent`s plus
+- Web: `web.bind:web.port` (default `127.0.0.1:8787`) with no app-level auth (D57); static app at
+  `/`. For Tailscale access set `bind = "0.0.0.0"` or the Pi's Tailscale IP (or proxy with
+  `tailscale serve`). `POST /api/chat` streams NDJSON `TurnEvent`s plus
   `approval_request`; `turn_end` includes `generationMs` and `context` for tokens/s and header updates (D54); `POST /api/approvals/:id` decides; `GET /api/status[?session=<id>]` returns the TUI-style model/thinking/workspace/session/context/yolo data; the mobile layout fits 390x844 with the status header and token footer, and chat restores the `web:main` session. Sessions/skills/memory/usage endpoints
-  feed the five views. Access remotely through an SSH tunnel; keep the bind on loopback.
+  feed the five views.
 - Cron jobs run in the same process: prompt jobs create/extend `cron_<jobId>` sessions and
   deliver final text to the job's chat (`tg:*` or open web stream; no web stream logs
   `web_deliver_no_stream` and the transcript is still in Sessions); shell jobs run through bash
@@ -403,7 +403,7 @@ model/prompt/provider.
 | `/compact` says `nothing to compact: nothing older to summarize` | Everything fits the keep window (`context.keep_recent_tokens`, clamped to 40% of the window) or the session has no entries. |
 | Repeated compaction or odd budget | Check `context.max_context_ratio`; context window and output limit come from the provider's `/models` metadata for the active model (D56). The token scale is in-memory per session and resets to 1 on restart (`TokenScale`). |
 | `review_provider_fallback` in logs | `review.provider` names a missing or broken profile; the review used the agent's provider instead. |
-| `dirness serve: missing secret "telegram_bot" for telegram.token` | Enabled gateway secret is absent. On a TTY `dirness serve` asks for it; for systemd add it to `secrets.toml` (0600) or export `DIRNESS_SECRET_TELEGRAM_BOT` / `DIRNESS_SECRET_WEB`; non-TTY `serve` exits 2. |
+| `dirness serve: missing secret "telegram_bot" for telegram.token` | Enabled gateway secret is absent. On a TTY `dirness serve` asks for it; for systemd add it to `secrets.toml` (0600) or export `DIRNESS_SECRET_TELEGRAM_BOT`; non-TTY `serve` exits 2. |
 | `dirness serve: --setup needs an interactive terminal` | `--setup` needs stdin and stdout TTYs; run it by hand over SSH, not under systemd. |
 | Always-allow still prompts after an upgrade | Pre-D45 grants stored exact command/spec payloads and no longer match directory-scoped grants. Re-allow in the new build or clear old rows with `dirness grants revoke all`. |
 | `/config` says `config file path is not available here` | Only interfaces that know `config.toml` support `/config` (TUI, line chat, and `serve`'s Telegram); a bare extension/test context without `configFile` refuses. |
@@ -411,7 +411,7 @@ model/prompt/provider.
 | `fail network provider <name> HTTP 401: authentication rejected` | `doctor --network` reached the provider but the key was rejected. Check the secret value. |
 | `fail network telegram Unauthorized` | The Telegram bot token is invalid/revoked; copy a fresh token from BotFather. |
 | `fail sqlite ... foreign_key_violations=1` | The database has an orphan row; restore from a copy or investigate before running `serve`. |
-| Web `401 unauthorized` | The token panel needs the `web` secret value (not its name); the server checks the exact bearer string before every API route. |
+| Web unreachable from a Tailscale device | Set `[web] bind` to `0.0.0.0` or the Pi's `tailscale ip -4` address and restart `dirness serve` (D57); or proxy loopback with `tailscale serve`. |
 | `dirness serve: not implemented yet` | Stale binary from before phase 9; rebuild and reinstall. |
 
 ## 9. Where things live (short map)
@@ -438,7 +438,7 @@ model/prompt/provider.
   Telegram, ready line, stop). `src/cli/serve.ts` → `dirness serve` signal wait.
 - `src/gateways/` → `commands.ts` (shared slash commands), `turn-service.ts` (single active turn,
   FIFO queue max 10), `router.ts` (approval/delivery routing), `telegram.ts` (long poll, chunking,
-  typing, buttons, commands), `web.ts` (bearer auth, NDJSON stream, approvals, sessions, skills,
+  typing, buttons, commands), `web.ts` (open API, NDJSON stream, approvals, sessions, skills,
   memory, usage, delete session).
 - `src/platform/http.ts` → `Bun.serve` wrapper + embedded `web/` text assets. `web/` →
   `index.html`, `app.js`, `style.css` (five views, no external resources).

@@ -54,7 +54,7 @@ async function withFakeTelegram(
 }
 
 describe("serve interactive setup", () => {
-  test("fills the provider key, web token, telegram token, and discovers allow_users", async () => {
+  test("fills the provider key, telegram token, and discovers allow_users", async () => {
     await withFakeTelegram(async (baseUrl, calls) => {
       const tmp = await makeTempDir();
       try {
@@ -105,12 +105,12 @@ describe("serve interactive setup", () => {
         const secrets = loadSecrets(tmp.dir).store;
         expect(secrets.get("p_key")).toBe("provider-secret");
         expect(secrets.get("telegram_bot")).toBe("12345:BOT_TOKEN");
-        expect((secrets.get("web") ?? "").length).toBeGreaterThan(20);
+        expect(secrets.get("web")).toBeUndefined();
         expect((await stat(path.join(tmp.dir, "secrets.toml"))).mode & 0o777).toBe(0o600);
         expect((await stat(path.join(tmp.dir, "config.toml"))).mode & 0o777).toBe(0o600);
         const output = out.join("\n");
         expect(output).toContain("saved secret p_key");
-        expect(output).toContain("generated web token");
+        expect(output).not.toContain("generated web token");
         expect(output).toContain("saved telegram token for @testbot");
         expect(output).toContain("allowed Telegram user 777 (@dika)");
         expect(output).not.toContain("provider-secret");

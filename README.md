@@ -45,7 +45,7 @@ The full walkthrough, including Telegram, the web app, and the systemd unit, is 
 
 - Raspberry Pi 4B with 64-bit Raspberry Pi OS (Linux arm64), systemd.
 - An API key for a provider.
-- A Telegram bot token for the Telegram gateway, or a bearer token for the web app.
+- A Telegram bot token for the Telegram gateway. The web app has no token/login; expose it on your Tailscale network with `web.bind`.
 
 No Bun or Node install is needed on the Pi. Releases are arm64 only. Development runs the source with Bun on any Linux machine.
 

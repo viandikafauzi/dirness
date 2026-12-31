@@ -48,14 +48,14 @@ allow_users = [123456789]
 
 [web]
 enabled = true
-token = "web"
 ```
 
 Every key not shown takes its default. `config.example.toml` lists every key with a comment.
 
-- `api_key`, `telegram.token`, and `web.token` hold secret names, never secret values.
+- `api_key` and `telegram.token` hold secret names, never secret values. The web app has no token or login (D57); access control comes from your network (Tailscale or loopback).
 - Set `allow_users` to your numeric Telegram user id. Message @userinfobot to see your id. An empty list accepts nobody.
 - Set `[telegram] enabled = false` if you do not want the Telegram gateway, and `[web] enabled = false` to turn off the web app.
+- `[web] bind` defaults to `127.0.0.1`; set it to `0.0.0.0` or your Tailscale IP to reach the web app from your tailnet (section 5).
 - Remove any `[providers.<name>]` table you do not use, or the doctor check for that provider's secret fails. `config.example.toml` ships with two provider tables.
 - For opencode-go on `opencode.ai` hosts, the required session affinity header is added automatically.
 
@@ -66,12 +66,11 @@ You can fill `secrets.toml` by hand or let `dirness serve` ask for missing value
 ```toml
 opencode_go = "your provider key"
 telegram_bot = "123456789:AA..."   # from @BotFather
-web = "a long random token"
 ```
 
-Generate the web token with `openssl rand -hex 32`. The browser sends that value as its bearer token; the token field in `config.toml` stays `"web"`.
+No web token is needed; the web API is open to whoever can reach the port (D57).
 
-Secret values never belong in `config.toml`, and the loader rejects them there. Environment variables win over the file: `DIRNESS_SECRET_OPENCODE_GO`, `DIRNESS_SECRET_TELEGRAM_BOT`, and `DIRNESS_SECRET_WEB` override the same names.
+Secret values never belong in `config.toml`, and the loader rejects them there. Environment variables win over the file: `DIRNESS_SECRET_OPENCODE_GO` and `DIRNESS_SECRET_TELEGRAM_BOT` override the same names.
 
 ## 4. Verify the install
 
@@ -97,20 +96,28 @@ On a terminal this opens the TUI: the header shows the model, model-derived cont
 
 ## 5. Open the web app
 
-The web server binds `127.0.0.1:8787` by default. From your laptop, forward the port:
+There is no web login or token (D57). The server binds `127.0.0.1:8787` by default, so plain loopback access needs an SSH tunnel:
 
 ```bash
 ssh -L 8787:127.0.0.1:8787 pi@<pi-host>
 ```
 
-Open `http://127.0.0.1:8787` and paste the `web` secret value into the token panel. The app has five views: Chat, Sessions, Skills, Memory, and Usage.
+Open `http://127.0.0.1:8787`. The app has five views: Chat, Sessions, Skills, Memory, and Usage.
+
+### Over Tailscale
+
+1. Make sure the Pi and your phone/laptop are on the same tailnet (`tailscale status`), and get the Pi's tailnet address with `tailscale ip -4` (usually `100.x.y.z`).
+2. In `~/.dirness/config.toml`, set `[web] bind = "0.0.0.0"` to listen on all interfaces (including the Tailscale one), or `bind = "<pi-tailscale-ip>"` to listen only on the tailnet interface.
+3. Restart `dirness serve` (or the systemd unit).
+4. Open `http://<pi-tailscale-ip>:8787` from any tailnet device. There is no token prompt.
+
+Alternatively leave `bind = "127.0.0.1"` and run Tailscale Serve on the Pi to proxy `127.0.0.1:8787` onto your tailnet (`tailscale serve status` shows the resulting URL). The app itself trusts the network; do not expose the port publicly.
 
 ## 6. Connect Telegram
 
 Run the process in the foreground on a TTY. Before booting, `dirness serve` asks only for what is still missing and writes it to `config.toml` / `secrets.toml`:
 
 - a missing provider API key (saved under the provider's `api_key` secret name);
-- a missing web token (generated and printed once, saved as the `web` secret);
 - a missing Telegram bot token from @BotFather (checked with `getMe`; press Enter to skip and disable Telegram);
 - a missing `telegram.allow_users`: send a private message to the bot, then press Enter (or type your numeric user id). The user id is saved to `config.toml`.
 
@@ -123,7 +130,7 @@ dirness serve
 To re-run the Telegram prompts later (including re-enabling a disabled Telegram), use `dirness serve --setup`. Expect one ready line:
 
 ```
-dirness 0.1.0 ready port=8787 telegram=on web=on skills=0 extensions=0 jobs=0
+dirness 0.1.1 ready port=8787 telegram=on web=on skills=0 extensions=0 jobs=0
 ```
 
 Message your bot from the allowlisted account. Slash commands: `/status`, `/new`, `/compact`, `/model`, `/thinking`, `/reasoning`, `/stop`, `/skills`, `/learn`, `/config`, `/yolo`, `/restart`, `/help`. `/model` with no argument queries the active provider's `/models` endpoint and sends an inline keyboard picker (`✓` marks the current model); `/model <name>` sets it directly. `/yolo` toggles approval bypass live (off by default; not persisted). Tool approvals arrive as buttons labelled Allow once, Always allow, and Deny, with the workspace directory shown. "Always allow" allows that tool in that workspace directory from then on, and a different workspace directory asks again. After you choose (or after a timeout/stop), the approval message is edited in place to show the outcome and the buttons are removed. Press Ctrl+C to stop the foreground process. `/restart` restarts the dirness service remotely (not the machine): under systemd it exits and the unit restarts it; in a manual run it launches a fresh copy of the binary.
@@ -156,7 +163,7 @@ dirness update
 sudo systemctl restart dirness
 ```
 
-`dirness update` downloads the latest Linux arm64 release, verifies its SHA-256, checks that the new binary runs, and replaces the installed executable atomically. Pin a tag with `dirness update --version v0.1.0`. It refuses to run on non-arm64 hosts and when invoked through `bun` from a source checkout. Config, secrets, and data are never touched. You can still rerun the install one-liner instead:
+`dirness update` downloads the latest Linux arm64 release, verifies its SHA-256, checks that the new binary runs, and replaces the installed executable atomically. Pin a tag with `dirness update --version v0.1.1`. It refuses to run on non-arm64 hosts and when invoked through `bun` from a source checkout. Config, secrets, and data are never touched. You can still rerun the install one-liner instead:
 
 ```bash
 curl -fsSL https://raw.githubusercontent.com/viandikafauzi/dirness/main/install.sh | sh
@@ -185,7 +192,7 @@ sudo systemctl daemon-reload
 Install a specific release tag:
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/viandikafauzi/dirness/main/install.sh | sh -s -- --version v0.1.0
+curl -fsSL https://raw.githubusercontent.com/viandikafauzi/dirness/main/install.sh | sh -s -- --version v0.1.1
 ```
 
 | Option | Effect |
@@ -223,8 +230,8 @@ The host binary is for smoke tests only and is never released. To install from a
 To publish a release, push a tag that matches `package.json`:
 
 ```bash
-git tag v0.1.0
-git push origin v0.1.0
+git tag v0.1.1
+git push origin v0.1.1
 ```
 
 GitHub Actions checks that the tag matches the package version, runs `bun run check`, builds the arm64 binary, writes the SHA-256 file, and creates the GitHub Release with `dirness-linux-arm64`, `dirness-linux-arm64.sha256`, and `config.example.toml`.
@@ -239,7 +246,7 @@ GitHub Actions checks that the tag matches the package version, runs `bun run ch
 | Always-allow still prompts after upgrading | Old exact-command grants do not match directory-scoped grants; run `dirness grants revoke all` and allow again in the new build. |
 | `HTTP 401: authentication rejected` from `doctor --network` | The provider is reachable and rejected the key. Check the secret value. |
 | `network telegram Unauthorized` | The bot token is invalid or revoked. Copy a fresh token from @BotFather. |
-| Web returns 401 | Paste the `web` secret value into the token panel, not the secret name. |
+| Web unreachable from a Tailscale device | Set `[web] bind` to `0.0.0.0` or the Pi's `tailscale ip -4` address, restart `dirness serve`, and open `http://<tailscale-ip>:8787`. With loopback bind, use `tailscale serve` or an SSH tunnel. |
 | `unknown key "agent.foo"` | Config is strict. Fix the typo. |
 | installer: `the downloaded binary does not run on this machine` | Use 64-bit Raspberry Pi OS on aarch64. Check `uname -m`. |
 | installer: `no x86 or other build is released` | dirness publishes the Linux arm64 binary only. |

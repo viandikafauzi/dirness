@@ -83,9 +83,9 @@ When one of these matters, add a question and a `Dxx` entry before building it.
 
 ### 5.2 Web gateway
 
-- One HTTP server bound to `127.0.0.1:<port>` by default. Remote access is the owner's problem (SSH tunnel, Tailscale, reverse proxy). Binding to another address requires an explicit config value.
-- Static single page app at `/`: `index.html`, `app.js`, `style.css`, no build step, no framework, no external CDN. Assets are embedded in the binary. The chat view is mobile-first with `viewport-fit=cover`, a horizontally scrollable tab row, and a TUI-style status header (`provider/model`, `ctx used/window · auto budget`, `think level`, workspace dir, session id, `YOLO`) plus a `turn active…` / `tokens N in / M out · T tok/s` footer (D54). On load it restores the `web:main` bound session.
-- API requires `Authorization: Bearer *** token>`. Auth is checked before routing. `GET /api/status[?session=<id>]` returns the TUI-header values and context estimate; `turn_end` events carry `generationMs` and `context` (D54).
+- One HTTP server bound to `127.0.0.1:<port>` by default. There is no app-level web auth (D57); access control is the network's job (loopback-only, SSH tunnel, `tailscale serve`, or set `web.bind` to `0.0.0.0` / the Tailscale interface IP).
+- Static single page app at `/`: `index.html`, `app.js`, `style.css`, no build step, no framework, no external CDN. Assets are embedded in the binary. The chat view is mobile-first with `viewport-fit=cover`, a horizontally scrollable tab row, and a TUI-style status header (`provider/model`, `ctx used/window · auto budget`, `think level`, workspace dir, session id, `YOLO`) plus a `turn active…` / `tokens N in / M out · T tok/s · cache hit XX.X%` footer (D54, D55). On load it restores the `web:main` bound session.
+- API routes are open (no bearer token): `GET /api/status[?session=<id>]` returns the TUI-header values and context estimate; `turn_end` events carry `generationMs` and `context` (D54).
 - `POST /api/chat` with `{sessionId?, text}` starts a turn or queues it. Response is HTTP 200 with `Content-Type: application/x-ndjson`, a stream of harness events until the turn ends:
   - `{"type":"turn_start","turnId":"...","sessionId":"..."}`
   - `{"type":"text_delta","delta":"..."}`
@@ -113,7 +113,7 @@ When one of these matters, add a question and a `Dxx` entry before building it.
 ### 5.3 Local CLI (development and operations)
 
 - `dirness` with no arguments enters interactive chat on a local session (the same entry point as `dirness chat`). On a TTY it runs the TUI; when stdin or stdout is not a TTY it runs the line REPL. `--yolo` skips every approval (D44).
-- `dirness serve [--yolo] [--setup]` — run the always-on process: Telegram poller, web server, turn queue, scheduler. On a TTY it first runs interactive setup for missing config/secret values (provider key, web token, Telegram bot token and allowed user; D48); `--setup` requires a TTY and also prompts for Telegram when it is currently disabled. Non-TTY runs keep the exit-2 behavior for missing enabled-gateway secrets.
+- `dirness serve [--yolo] [--setup]` — run the always-on process: Telegram poller, web server, turn queue, scheduler. On a TTY it first runs interactive setup for missing config/secret values (provider key, Telegram bot token and allowed user; D48, D57); `--setup` requires a TTY and also prompts for Telegram when it is currently disabled. Non-TTY runs keep the exit-2 behavior for missing enabled-gateway secrets.
 - `dirness run [--session <id>] [--new] [--yolo] "<prompt>"` — one turn on a local session (`cli:<id>`, default `cli:default`), print the final text to stdout; tool/approval prompts on stderr/stdin.
 - `dirness chat [--session <id>] [--yolo]` — interactive chat over the same loop (`cli:<id>`, default `cli:chat`). On a TTY the full-screen TUI shows a header with model, context usage (`ctx <used>/<window> · auto <compaction budget>`), thinking level, workspace directory, session id (and `YOLO` when active), a scrollable chat-style transcript (no `you:`/`dirness:` labels; user blocks right-aligned, assistant text and tool calls left-aligned, D55), an input box, and a status/hint footer; a completed turn's footer shows `tokens <in> in / <out> out · <tps> tok/s · cache hit XX.X%` (D51, D55); approvals appear as a numbered panel (`1`/`2`/`3` resolve immediately, arrows + Enter select, `y`/`a`/`n` shortcuts, `2` = always allow in this dir, D55) and `/config` with no arguments opens a settings panel. When stdin or stdout is not a TTY it is the minimal line REPL: plain lines run turns, assistant text streams to stdout, the banner, `dirness> ` prompt, tool lines, errors, and approval prompts go to stderr. Built-in slash commands (`/new`, `/compact`, `/model`, `/thinking`, `/reasoning`, `/stop`, `/status`, `/skills`, `/learn`, `/config`, `/yolo`, `/title`, `/help`, `/exit`/`/quit`); an unknown `/name` prints an error and makes no model call.
 - `dirness doctor [--network]` — version, `process.arch`, Bun version, config validity, secret presence, directory checks, SQLite integrity and schema version, skill count, extension count, scheduled job count; with `--network` also validates provider reachability and the Telegram token.
@@ -207,7 +207,7 @@ All tools return a `ToolResult`: `{content: string, isError?: boolean, details?:
 
 - Arguments: `{command: string, timeoutSeconds?: number}`.
 - Runs `/bin/bash -lc command` with `cwd` = workspace root, `timeoutSeconds` default 30 and max 300. On timeout or abort, kill the process group (SIGTERM, then SIGKILL after 2 s).
-- Environment is allowlisted: `PATH` (system dirs plus `~/.local/bin`), `HOME` = workspace root, `LANG`, and nothing else. `DIRNESS_*`, provider keys, Telegram token, and web token are never passed.
+- Environment is allowlisted: `PATH` (system dirs plus `~/.local/bin`), `HOME` = workspace root, `LANG`, and nothing else. `DIRNESS_*`, provider keys, and the Telegram token are never passed.
 - Output streams into a spill file when it exceeds 64 KiB. The result returned to the model is the full output when small; when large, a whole-line head (6000 chars) plus tail (4000 chars), plus line count, byte count, and the path of the full file under `tool-output/<session-id>/<toolCallId>.txt`.
 - Total captured output is capped at 512 KiB; past that the process keeps running but the file records where it stopped.
 - Every `bash` call goes through the approval gate unless `tools.bash.approval = "never"`, the invocation uses `--yolo`, or a directory-scoped grant for `bash` exists for the workspace directory. An `always` grant covers `bash` in that workspace directory, not one command string (D45).
@@ -526,7 +526,7 @@ Tables (v1):
 
 ### 13.4 Web and Telegram
 
-- Web binds loopback by default and requires the bearer token on every `/api/*` route. The page stores the token in `localStorage`.
+- Web binds loopback (`127.0.0.1:8787`) by default and has no app-level auth (D57). Expose it on a trusted network by setting `web.bind` to the Tailscale interface IP or `0.0.0.0` (or proxy it with `tailscale serve`). The page stores no token and opens straight to Chat.
 - Telegram accepts only `allow_users`. Non-allowed senders get no reply. Bot token is a secret name.
 - Logs may include chat ids, session ids, tool names, durations, token counts. Never message content by default; debug may log lengths, not text.
 
@@ -540,7 +540,7 @@ Tables (v1):
 
 One TOML file at `$DIRNESS_HOME/config.toml`, full shape in `config.example.toml`. Every key has a default; a missing file uses defaults and errors on the first turn if no provider is configured. Unknown keys are a startup error naming file and key. Values that look like secrets (prefix `sk-`, Telegram token shape, 40+ random chars) in a key that names a secret are rejected at load.
 
-Sections: `[agent]`, `[providers.<name>]`, `[context]`, `[memory]`, `[tools]`, `[tools.bash]`, `[skills]`, `[review]`, `[delegate]`, `[cron]`, `[extensions]`, `[storage]`, `[telegram]`, `[web]`, `[log]`. `agent.thinking` is `off | low | medium | high` (default `off`, D46); live-editable settings are changed with `/config` (D47) and are limited to `agent.model`, `agent.thinking`, and `tools.bash.approval` (D56). `agent.context_window` and `agent.max_output_tokens` were removed from config (D56): model limits come from the provider's `/models` metadata, and those two legacy keys are accepted but ignored so existing configs keep loading.
+Sections: `[agent]`, `[providers.<name>]`, `[context]`, `[memory]`, `[tools]`, `[tools.bash]`, `[skills]`, `[review]`, `[delegate]`, `[cron]`, `[extensions]`, `[storage]`, `[telegram]`, `[web]`, `[log]`. `agent.thinking` is `off | low | medium | high` (default `off`, D46); live-editable settings are changed with `/config` (D47) and are limited to `agent.model`, `agent.thinking`, and `tools.bash.approval` (D56). `agent.context_window` and `agent.max_output_tokens` were removed from config (D56): model limits come from the provider's `/models` metadata, and those two legacy keys are accepted but ignored so existing configs keep loading. `web.token` was removed too (D57): the web API is open, and a legacy `web.token` key is accepted and ignored.
 
 ## 15. Process model and operations
 

@@ -489,20 +489,11 @@ function validateConfig(rootValue: unknown, file: string): Config {
 
   {
     const t = v.section(root, "web");
-    v.checkKeys(t, ["enabled", "bind", "port", "token"], "web");
+    v.checkKeys(t, ["enabled", "bind", "port"], "web", ["token"]);
     config.web.enabled = v.bool(t, "enabled", d.web.enabled, "web");
     config.web.bind = v.str(t, "bind", d.web.bind, "web");
     if (config.web.bind.trim() === "") v.fail(`"web.bind" must not be empty`);
     config.web.port = v.int(t, "port", d.web.port, "web", { min: 1, max: 65535 });
-    config.web.token = v.str(t, "token", d.web.token, "web");
-    if (config.web.enabled) {
-      if (config.web.token === "") {
-        v.fail(`"web.token" must name a secret when web.enabled is true`);
-      }
-      v.secretRef(config.web.token, "web.token");
-    } else if (config.web.token !== "") {
-      v.secretRef(config.web.token, "web.token");
-    }
   }
 
   {

@@ -16,20 +16,9 @@
       <button data-view="memory" class="tab">Memory</button>
       <button data-view="usage" class="tab">Usage</button>
     </nav>
-    <button id="token-button" class="ghost" title="Set bearer token">token</button>
   </header>
 
   <main>
-    <section id="auth" class="view auth hidden">
-      <h2>API token</h2>
-      <p>Enter the bearer token from <code>web.token</code> in your secrets file. It is stored in this browser only.</p>
-      <form id="auth-form">
-        <input id="auth-input" type="password" autocomplete="off" placeholder="token" />
-        <button type="submit">Save</button>
-      </form>
-      <p id="auth-error" class="error"></p>
-    </section>
-
     <section id="view-chat" class="view active">
       <div id="status-card" class="status-card">
         <div class="status-main">

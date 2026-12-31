@@ -87,9 +87,8 @@ allow_users = []                 # numeric Telegram user ids; empty accepts nobo
 
 [web]
 enabled = true
-bind = "127.0.0.1"
+bind = "127.0.0.1"               # use "0.0.0.0" or your Tailscale IP for remote/tailnet access
 port = 8787
-token = "web"                    # secret name
 
 [log]
 level = "info"

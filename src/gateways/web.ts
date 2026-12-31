@@ -14,7 +14,6 @@ import type { PendingApproval } from "../tools/approvals.ts";
 import { QueueFullError, type TurnService } from "./turn-service.ts";
 
 export interface WebGatewayOptions {
-  token: string;
   db: Db;
   config: Config;
   logger: Logger;
@@ -109,11 +108,10 @@ async function readJson(request: Request): Promise<{ ok: true; value: Record<str
 }
 
 /**
- * Web gateway: loopback HTTP server with static five-view app and bearer-auth
- * JSON API + NDJSON turn stream (SPEC 5.2).
+ * Web gateway: HTTP server with the static five-view app and open JSON API +
+ * NDJSON turn stream (SPEC 5.2, D57). Access control is the network's job.
  */
 export class WebGateway {
-  private readonly token: string;
   private readonly db: Db;
   private readonly config: Config;
   private readonly logger: Logger;
@@ -130,7 +128,6 @@ export class WebGateway {
   port = 0;
 
   constructor(options: WebGatewayOptions) {
-    this.token = options.token;
     this.db = options.db;
     this.config = options.config;
     this.logger = options.logger;
@@ -163,11 +160,6 @@ export class WebGateway {
     this.server = null;
   }
 
-  private authorized(request: Request): boolean {
-    const header = request.headers.get("authorization") ?? "";
-    return this.token !== "" && header === `Bearer ${this.token}`;
-  }
-
   private async handle(request: Request): Promise<Response> {
     const url = new URL(request.url);
     const path = url.pathname;
@@ -178,7 +170,6 @@ export class WebGateway {
       return new Response(asset.content, { headers: { "content-type": asset.contentType } });
     }
     if (!path.startsWith("/api/")) return new Response("not found", { status: 404 });
-    if (!this.authorized(request)) return jsonResponse({ error: "unauthorized" }, 401);
 
     try {
       if (method === "POST" && path === "/api/chat") return await this.handleChat(request);

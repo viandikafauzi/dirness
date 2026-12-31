@@ -77,13 +77,24 @@ describe("loadConfig", () => {
     }
   });
 
-  test("legacy agent context_window and max_output_tokens keys are ignored", async () => {
+  test("legacy agent context_window/max_output_tokens and web token keys are ignored", async () => {
     const tmp = await makeTempDir();
     try {
-      await writeConfig(tmp.dir, "[agent]\ncontext_window = 64000\nmax_output_tokens = 2048\n");
+      await writeConfig(
+        tmp.dir,
+        [
+          "[agent]",
+          "context_window = 64000",
+          "max_output_tokens = 2048",
+          "[web]",
+          'token = "web"',
+        ].join("\n"),
+      );
       const { config } = loadConfig({ home: tmp.dir });
       expect("context_window" in config.agent).toBe(false);
       expect("max_output_tokens" in config.agent).toBe(false);
+      expect("token" in config.web).toBe(false);
+      expect(config.web.bind).toBe("127.0.0.1");
     } finally {
       await tmp.cleanup();
     }
@@ -160,9 +171,9 @@ describe("loadConfig", () => {
       expect(telegramError.message).toContain("telegram.token");
       expect(telegramError.message).toContain("credential value");
 
-      await writeConfig(tmp.dir, '[web]\ntoken = "AbCdEfGhIjKlMnOpQrStUvWxYz0123456789AbCdEf"\n');
-      const webError = captureError(() => loadConfig({ home: tmp.dir }));
-      expect(webError.message).toContain("web.token");
+      await writeConfig(tmp.dir, '[web]\ntoken = "legacy-ignored"\n');
+      const { config } = loadConfig({ home: tmp.dir });
+      expect("token" in config.web).toBe(false);
     } finally {
       await tmp.cleanup();
     }

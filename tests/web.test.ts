@@ -14,10 +14,8 @@ import type { WebGatewayOptions } from "../src/gateways/web.ts";
 import { bindCliSession, makeHarness, newRunner, type TestHarness } from "./harness.ts";
 import { makeTempDir, writeConfig, writeFileAt } from "./helpers.ts";
 
-const TOKEN = "web-test-token-123";
-
 function authHeaders(extra: Record<string, string> = {}): Record<string, string> {
-  return { authorization: `Bearer ${TOKEN}`, ...extra };
+  return { ...extra };
 }
 
 function makeWeb(
@@ -31,7 +29,6 @@ function makeWeb(
   const runner = options.runner ?? h.runner;
   const service = new TurnService({ runner, db: h.db, config: h.config, logger: h.logger });
   const gatewayOptions: WebGatewayOptions = {
-    token: TOKEN,
     db: h.db,
     config: h.config,
     logger: h.logger,
@@ -75,7 +72,7 @@ async function readNdjson(
 }
 
 describe("web gateway", () => {
-  test("auth is required on /api/*; static assets serve without auth", async () => {
+  test("API is open without a bearer token; static assets serve", async () => {
     const h = await makeHarness();
     try {
       const { gateway, base } = makeWeb(h);
@@ -89,20 +86,15 @@ describe("web gateway", () => {
       expect(css.status).toBe(200);
       expect(await css.text()).toContain(".topbar");
 
-      const noAuth = await fetch(`${base}/api/sessions`);
-      expect(noAuth.status).toBe(401);
-      expect(await noAuth.json()).toEqual({ error: "unauthorized" });
-      const statusNoAuth = await fetch(`${base}/api/status`);
-      expect(statusNoAuth.status).toBe(401);
-      const wrong = await fetch(`${base}/api/sessions`, { headers: { authorization: "Bearer wrong" } });
-      expect(wrong.status).toBe(401);
-      const good = await fetch(`${base}/api/sessions`, { headers: authHeaders() });
-      expect(good.status).toBe(200);
-      expect(await good.json()).toEqual({ sessions: [] });
+      const sessions = await fetch(`${base}/api/sessions`);
+      expect(sessions.status).toBe(200);
+      expect(await sessions.json()).toEqual({ sessions: [] });
+      const statusOpen = await fetch(`${base}/api/status`);
+      expect(statusOpen.status).toBe(200);
+      const withIgnoredAuth = await fetch(`${base}/api/sessions`, { headers: { authorization: "Bearer wrong" } });
+      expect(withIgnoredAuth.status).toBe(200);
 
-      const status = (await (
-        await fetch(`${base}/api/status`, { headers: authHeaders() })
-      ).json()) as Record<string, any>;
+      const status = (await (await fetch(`${base}/api/status`)).json()) as Record<string, any>;
       expect(status.provider).toBe(h.config.agent.provider);
       expect(status.model).toBe(h.config.agent.model);
       expect(status.thinking).toBe(h.config.agent.thinking);
@@ -491,13 +483,17 @@ describe("web gateway", () => {
     expect(app).toContain("formatCacheHitRate");
     expect(app).toContain("tokens ");
     expect(app).toContain("cache hit ");
+    expect(app).not.toContain("dirness_token");
+    expect(app).not.toContain("Bearer ");
+    expect(index).not.toContain("token-button");
+    expect(index).not.toContain("auth-form");
     expect(css).toContain("@media (max-width: 700px)");
     expect(css).toContain("100dvh");
   });
 });
 
 describe("serve with web gateway", () => {
-  test("starts the web server, reports port and web=on, serves auth-gated API, stops cleanly", async () => {
+  test("starts the web server, reports port and web=on, serves the open API, stops cleanly", async () => {
     const tmp = await makeTempDir();
     try {
       await writeConfig(
@@ -516,10 +512,9 @@ describe("serve with web gateway", () => {
           "enabled = true",
           'bind = "127.0.0.1"',
           "port = 8787",
-          'token = "web"',
         ].join("\n"),
       );
-      await writeFileAt(path.join(tmp.dir, "secrets.toml"), 'web = "servetoken-123"\n', 0o600);
+      await writeFileAt(path.join(tmp.dir, "secrets.toml"), "", 0o600);
       const lines: string[] = [];
       const handle = await startServe({
         env: { DIRNESS_HOME: tmp.dir },
@@ -536,13 +531,9 @@ describe("serve with web gateway", () => {
       const page = await fetch(`${base}/`);
       expect(page.status).toBe(200);
       expect(await page.text()).toContain("dirness");
-      const unauthorized = await fetch(`${base}/api/sessions`);
-      expect(unauthorized.status).toBe(401);
-      const authorized = await fetch(`${base}/api/sessions`, {
-        headers: { authorization: "Bearer servetoken-123" },
-      });
-      expect(authorized.status).toBe(200);
-      expect(await authorized.json()).toEqual({ sessions: [] });
+      const sessionsOpen = await fetch(`${base}/api/sessions`);
+      expect(sessionsOpen.status).toBe(200);
+      expect(await sessionsOpen.json()).toEqual({ sessions: [] });
       await handle.stop();
       await expect(fetch(`${base}/`)).rejects.toThrow();
     } finally {

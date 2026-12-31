@@ -98,8 +98,6 @@ export interface WebConfig {
   enabled: boolean;
   bind: string;
   port: number;
-  /** Secret name. */
-  token: string;
 }
 
 export interface LogConfig {
@@ -191,7 +189,6 @@ export function createDefaultConfig(): Config {
       enabled: true,
       bind: "127.0.0.1",
       port: 8787,
-      token: "web",
     },
     log: {
       level: "info",

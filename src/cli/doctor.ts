@@ -67,7 +67,6 @@ export async function runDoctor(options: DoctorOptions = {}): Promise<number> {
       }
     }
     if (config.telegram.enabled) refs.push({ name: config.telegram.token, by: "telegram.token" });
-    if (config.web.enabled) refs.push({ name: config.web.token, by: "web.token" });
 
     for (const ref of refs) {
       if (ref.name === "") {

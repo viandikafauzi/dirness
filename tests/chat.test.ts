@@ -4,6 +4,7 @@ import * as path from "node:path";
 import { runChat, parseChatArgs, type ChatOptions } from "../src/cli/chat.ts";
 import { loadConfig } from "../src/config/load.ts";
 import { runCli } from "../src/main.ts";
+import { VERSION } from "../src/version.ts";
 import {
   appendMessage,
   createSession,
@@ -216,7 +217,7 @@ describe("cli chat", () => {
       expect(status).toContain("queue: 0");
       expect(status).toContain("skills: 0");
       expect(status).toContain("jobs: 0");
-      expect(status).toContain("version: 0.1.0");
+      expect(status).toContain(`version: ${VERSION}`);
       expect(h.provider.requests).toHaveLength(1);
     } finally {
       await h.cleanup();

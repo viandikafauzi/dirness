@@ -11,7 +11,6 @@ export function secretValuesFor(config: Config, secrets: SecretStore): string[] 
     if (provider.api_key !== "") names.add(provider.api_key);
   }
   if (config.telegram.token !== "") names.add(config.telegram.token);
-  if (config.web.token !== "") names.add(config.web.token);
   return secrets.valuesForScan([...names]);
 }
 

@@ -8,6 +8,7 @@ import { loadConfig } from "../src/config/load.ts";
 import type { Provider, ProviderEvent, StreamRequest } from "../src/providers/types.ts";
 import { getBinding, getSession, loadEntries } from "../src/sessions/store.ts";
 import { startServe } from "../src/serve.ts";
+import { VERSION } from "../src/version.ts";
 import type { ApprovalAsk } from "../src/tools/approvals.ts";
 import type { StoredMessage } from "../src/types.ts";
 import { bindCliSession, makeHarness, newRunner, type TestHarness } from "./harness.ts";
@@ -245,7 +246,7 @@ describe("telegram gateway", () => {
       expect(status).toContain("queue: 0");
       expect(status).toContain("skills: 1");
       expect(status).toContain("jobs: 0");
-      expect(status).toContain("version: 0.1.0");
+      expect(status).toContain(`version: ${VERSION}`);
 
       fake.push(messageUpdate(3, 42, 1001, "/skills"));
       await waitFor(() => fake.sent.some((message) => message.text === "- demo: Demo skill for telegram."), "skills reply");
@@ -654,7 +655,7 @@ describe("serve boot", () => {
         out: (line) => lines.push(line),
         modelLimits: { contextWindow: 128000, maxOutputTokens: 4096 },
       });
-      expect(handle.readyLine).toContain("dirness 0.1.0 ready");
+      expect(handle.readyLine).toContain(`dirness ${VERSION} ready`);
       expect(handle.readyLine).toContain("telegram=off");
       expect(handle.readyLine).toContain("web=off");
       expect(handle.readyLine).toContain("skills=0");
