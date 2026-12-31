@@ -3,9 +3,9 @@
 Written for an agent operating dirness on the Pi. Run commands literally; where output matters it
 is stated. Repo root: `/home/pi/dirness`. Runtime home: `~/.dirness` (override `DIRNESS_HOME`).
 
-## What exists right now (phases 0–10)
+## What exists right now (phases 0–11)
 
-- CLI commands: `serve`, `doctor`, `run`, `chat`, `skills list|show`, `memory show`,
+- CLI commands: `serve`, `doctor` (`--network`), `run`, `chat`, `skills list|show`, `memory show`,
   `sessions list|delete|rename`, `grants list|revoke`, `--version`, `--help`.
 - Config + secrets loading, SQLite (all v1 tables), sessions/entries/FTS, the turn loop with
   token budget, compaction and tool-output spill, all eight core tools (`read` / `write` / `edit` /
@@ -35,8 +35,12 @@ is stated. Repo root: `/home/pi/dirness`. Runtime home: `~/.dirness` (override `
   `src/platform/http.ts` `Bun.serve` wrapper), `web/index.html`, `web/app.js`, `web/style.css`
   (five views: Chat, Sessions, Skills, Memory, Usage; vanilla JS; no external resources).
   `serve` listens on `web.bind:web.port` when enabled and prints the real port in the ready line.
-- Not built yet: `doctor --network`, real Pi deployment/measurements (phase 11). `doctor --network`
-  still prints a skip line.
+- Doctor: read-only checks for version/arch/bun/config/secrets/dirs/skills/extensions, SQLite
+  integrity + foreign keys + row counts + file size, jobs count, and `--network` provider
+  reachability + Telegram `getMe` token check. Install guide: `docs/INSTALL.md`; Pi checks:
+  `scripts/pi-verify.sh`; Pi measurement tool: `bench/measure-pi.py`.
+- Not built yet: only the Pi hardware measurements themselves; `docs/measurements/2026-12-31-pi-serve.md`
+  is pending until the script runs on the Pi.
 
 ## 1. Prerequisites
 
@@ -52,7 +56,7 @@ export PATH="$HOME/.bun/bin:$PATH"
 
 ```bash
 cd /home/pi/dirness
-bun run check          # tsc --noEmit + bun test  -> "110 pass, 0 fail" at phase 10
+bun run check          # tsc --noEmit + bun test  -> "113 pass, 0 fail" at phase 11
 bun run build          # -> dist/dirness (bun-linux-arm64, ~109 MB)
 ./dist/dirness --version
 ```
@@ -72,7 +76,7 @@ chmod 600 ~/.dirness/config.toml
 ```
 
 Minimum config for a real turn on opencode-go (edit `~/.dirness/config.toml` to this shape; keep
-the rest of the example file if you prefer, but disable the unbuilt gateways):
+the rest of the example file if you prefer):
 
 ```toml
 [agent]
@@ -87,9 +91,9 @@ base_url = "https://opencode.ai/zen/go/v1"
 api_key = "opencode_go"          # secret NAME, never the value
 
 [telegram]
-enabled = false                  # gateways land in phases 9-10
+enabled = false                  # set true with token + allow_users for the bot
 [web]
-enabled = false
+enabled = false                  # set true with token for the five-view app
 
 [log]
 level = "warn"
@@ -113,14 +117,23 @@ it automatically for `opencode.ai` hosts (D31), so no extra config is needed.
 
 ```bash
 DIRNESS_HOME=~/.dirness ./dist/dirness doctor
+DIRNESS_HOME=~/.dirness ./dist/dirness doctor --network
 ```
 
 Expected with the config above: `ok` lines for `version`, `arch`, `bun`, `config`, `secrets`,
-`secret opencode_go present (providers.opencode-go.api_key)`, `dir *`, `sqlite ...`, then
+`secret opencode_go present (providers.opencode-go.api_key)`, `dir *`, `skills <N>`,
+`extensions <N> loaded`, `sqlite ... schema=1 integrity=ok foreign_keys=ok size=<bytes>`,
+`rows meta=... sessions=... entries=... ...`, `jobs <enabled> enabled (<total> total)`, then
 `doctor ok`; exit code 0. `doctor` creates nothing: missing directories are `warn dir ... missing
 (dirness serve creates it)`; missing referenced gateway/provider secrets are `fail secret <name>
-missing (...)` and exit code 1. Exit 2 is reserved for `run` config/secret errors in
-`cli/run.ts`; unknown `doctor` checks are `fail`.
+missing (...)` and exit code 1. Exit 2 is reserved for `run`/`serve` config/secret errors; unknown
+`doctor` checks are `fail`.
+
+`--network` also validates the agent provider (`GET <base_url>/models` with the profile auth
+headers; 401/403 and 5xx fail) and the Telegram bot token (`getMe`) when Telegram is enabled. Tokens
+and API keys never appear in output. Provider 401 with the key present is `fail network provider
+<name> HTTP 401: authentication rejected`; Telegram invalid token fails with the Telegram
+description. See `docs/INSTALL.md` for the full Pi install.
 
 ## 5. Run one turn
 
@@ -200,6 +213,35 @@ Exit code is 0 on `/exit`/EOF; config or secrets errors print `dirness chat: ...
 Unknown ids exit 1; usage errors exit 2. All of these ensure the home dirs and open the DB
 (like `run`); `doctor` stays the check that creates nothing.
 
+## 5d. Serve, Telegram, and web
+
+```bash
+DIRNESS_HOME=~/.dirness ./dist/dirness serve
+# ready line on stdout: dirness 0.1.0 ready port=8787 telegram=on web=on skills=0 extensions=0 jobs=0
+```
+
+- Boot order: config, secrets (enabled gateway secrets must exist or exit 2), dirs, SQLite +
+  migrations, expire stale pending approvals, redacting logger, extensions, providers, runner +
+  turn service, scheduler, Telegram poller (if enabled), web server (if enabled), ready line.
+  SIGTERM/SIGINT stop the scheduler and gateways, abort the active turn (store partial output
+  within 4 s), and close SQLite; exit 0.
+- One active turn process-wide and a FIFO queue of up to 10; extra turns in the same or other
+  chats wait, beyond 10 replies `queue full, wait a moment`. `/stop` aborts only the active
+  turn belonging to that chat.
+- Telegram: only private chats from `telegram.allow_users`; binding `tg:<chat>`. Replies are
+  plain text split into ≤4000-char chunks on newline boundaries; `sendChatAction("typing")`
+  runs on `turn_start` and every 4 s; slash commands go through the shared command set plus
+  `/approve` and `/deny`; approvals show inline buttons `Allow once`, `Always allow`, `Deny`
+  (callback queries also resolve them); the getUpdates offset persists in `meta.telegram_offset`.
+- Web: `web.bind:web.port` (default `127.0.0.1:8787`), bearer token = the `web` secret value for
+  all `/api/*` routes, static app at `/`. `POST /api/chat` streams NDJSON `TurnEvent`s plus
+  `approval_request`; `POST /api/approvals/:id` decides; sessions/skills/memory/usage endpoints
+  feed the five views. Access remotely through an SSH tunnel; keep the bind on loopback.
+- Cron jobs run in the same process: prompt jobs create/extend `cron_<jobId>` sessions and
+  deliver final text to the job's chat (`tg:*` or open web stream; no web stream logs
+  `web_deliver_no_stream` and the transcript is still in Sessions); shell jobs run through bash
+  with captured output under `tool-output/cron/`; missed runs while stopped are skipped.
+
 ## 6. Tests
 
 ```bash
@@ -253,7 +295,12 @@ model/prompt/provider.
 | `/compact` says `nothing to compact: nothing older to summarize` | Everything fits the keep window (`context.keep_recent_tokens`, clamped to 40% of the window) or the session has no entries. |
 | Repeated compaction or odd budget | Check `agent.context_window`, `agent.max_output_tokens`, `context.max_context_ratio`. The token scale is in-memory per session and resets to 1 on restart (`TokenScale`). |
 | `review_provider_fallback` in logs | `review.provider` names a missing or broken profile; the review used the agent's provider instead. |
-| `dirness serve: not implemented yet` | Expected until phases 9–10. Use `chat`, `run`, and the CLI commands now. |
+| `dirness serve: missing secret "telegram_bot" for telegram.token` | Enabled gateway secret is absent. Add it to `secrets.toml` (0600) or export `DIRNESS_SECRET_TELEGRAM_BOT` / `DIRNESS_SECRET_WEB`; `serve` exits 2 before opening the DB. |
+| `fail network provider <name> HTTP 401: authentication rejected` | `doctor --network` reached the provider but the key was rejected. Check the secret value. |
+| `fail network telegram Unauthorized` | The Telegram bot token is invalid/revoked; copy a fresh token from BotFather. |
+| `fail sqlite ... foreign_key_violations=1` | The database has an orphan row; restore from a copy or investigate before running `serve`. |
+| Web `401 unauthorized` | The token panel needs the `web` secret value (not its name); the server checks the exact bearer string before every API route. |
+| `dirness serve: not implemented yet` | Stale binary from before phase 9; rebuild and reinstall. |
 
 ## 9. Where things live (short map)
 
@@ -269,7 +316,7 @@ model/prompt/provider.
   `prepareRequest`, trim/drop helpers), `helpers.ts` (`runHelpers` for `delegate`), `run-turn.ts`
   (`TurnRunner`, `reviewIfDue`), `events.ts`.
 - `src/providers/` → `types.ts`, `openai.ts`, `anthropic.ts`, `sse.ts`, `retry.ts`, `errors.ts`,
-  `affinity.ts`, `registry.ts`.
+  `affinity.ts`, `registry.ts`, `network.ts` (doctor reachability + Telegram `getMe`).
 - `src/tools/` → `core.ts` (tool list), `read.ts`, `write.ts`, `edit.ts`, `bash.ts`,
   `memory.ts`, `skill-manage.ts`, `delegate.ts`, `schedule.ts`, `run-tool.ts`, `approvals.ts`,
   `validate.ts`, `registry.ts`, `spill.ts`, `paths.ts`, `read-tracker.ts`.
@@ -295,7 +342,9 @@ model/prompt/provider.
   `setSessionTitle`), `usage.ts`.
 - `tests/` → `harness.ts`, `fake-provider.ts`, per-module tests (`compact`, `skills`, `memory`,
   `chat`, `loop`, `tools`, `sessions`, `sqlite`, `config`, `secrets`, `cli`, `run-cli`,
-  `provider-http`); `bench/bench.py` for measurement.
+  `provider-http`, `cron`, `extensions`, `delegate`, `telegram`, `web`, `doctor`);
+  `bench/bench.py` + `bench/measure-pi.py` for measurement; `scripts/pi-verify.sh` for the Pi
+  definition-of-done checks; `docs/INSTALL.md` for deployment.
 
 Full rules for changing code are in `AGENTS.md`; the behavior contract is `docs/SPEC.md`; the build
 order is `docs/PLAN.md`.

@@ -93,6 +93,9 @@ The raw curl call is the provider + network floor (a non-streaming request). dir
 
 ## Not yet measured (Phase 11)
 
+Phase 11 code is committed; the scripts and pending record are ready. Run
+`bench/measure-pi.py` on the Pi 4B to fill `docs/measurements/2026-12-31-pi-serve.md`.
+
 - `dirness serve` idle RSS with Telegram + web attached (target ≤80 MiB), idle CPU and wakeups
   with and without an enabled cron job.
 - Per-turn RSS over 20 turns; disk `write_bytes` per turn from `/proc/<pid>/io`.

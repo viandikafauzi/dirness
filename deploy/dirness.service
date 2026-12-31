@@ -1,13 +1,16 @@
 # dirness — systemd unit for a Raspberry Pi 4B.
 #
-# Install:
+# Install (full guide: docs/INSTALL.md):
 #   sudo cp deploy/dirness.service /etc/systemd/system/dirness.service
 #   sudoedit /etc/systemd/system/dirness.service    # change /home/pi and User= to your account
 #   sudo systemctl daemon-reload
 #   sudo systemctl enable --now dirness
 #   journalctl -u dirness -f
+#   # expect one ready line: dirness <version> ready port=... telegram=on web=on ...
 #
-# No Bun or Node install is needed on the Pi: only the compiled arm64 binary.
+# Prerequisites: ~/.dirness/config.toml, ~/.dirness/secrets.toml (0600), and
+# `dirness doctor --network` passing on the Pi. No Bun or Node install is needed on the Pi:
+# only the compiled arm64 binary.
 
 [Unit]
 Description=dirness personal agent

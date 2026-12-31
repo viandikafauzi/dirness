@@ -2,7 +2,7 @@
 
 Dika's personal agent harness for a Raspberry Pi 4B. One process, eight core tools, self-writing skills and memory, scheduled work, a small extension API, and two gateways: Telegram and web. The name means "dika's harness".
 
-**Status:** Phases 0–10 done — context compaction, skills, memory + FTS5 search, combined review, the `dirness chat` REPL with slash commands, session manager, grants, and session titles, the `delegate` tool with in-process helpers, `schedule` with a single next-due scheduler (prompt and shell jobs), the in-process extension API (tools, commands, hooks, provider kinds), the Telegram gateway, the always-on `dirness serve` process (turn queue, scheduler, graceful shutdown), and the web gateway + five-view static app (chat streaming, approvals, sessions, skills, memory, usage). Next: Phase 11 (Pi deployment, doctor --network, measurements).
+**Status:** Phases 0–11 code done — context compaction, skills, memory + FTS5 search, combined review, the `dirness chat` REPL with slash commands, session manager, grants, and session titles, the `delegate` tool with in-process helpers, `schedule` with a single next-due scheduler (prompt and shell jobs), the in-process extension API (tools, commands, hooks, provider kinds), the Telegram gateway, the always-on `dirness serve` process (turn queue, scheduler, graceful shutdown), the web gateway + five-view static app (chat streaming, approvals, sessions, skills, memory, usage), and phase 11 (`doctor --network` plus full read-only doctor checks, `docs/INSTALL.md`, systemd unit, `scripts/pi-verify.sh`, `bench/measure-pi.py`). Only the Pi hardware measurements remain: run `bench/measure-pi.py` on the Pi to replace the pending `docs/measurements/2026-12-31-pi-serve.md`.
 
 ## What dirness is
 
@@ -40,15 +40,18 @@ export it in every new shell.
 ```bash
 export PATH="$HOME/.bun/bin:$PATH"
 
-# check: typecheck + tests (110 pass at phase 10)
+# check: typecheck + tests (113 pass at phase 11)
 bun run check
 
-# build the one arm64 binary and check it runs
+# build the one arm64 binary (runs on the Pi; check with file dist/dirness)
 bun run build
-./dist/dirness --version
+# on an x86 dev box, make a throwaway host binary for smoke tests (never shipped)
+bun build --compile src/main.ts --outfile dist/dirness-host
+./dist/dirness-host --version
 
-# doctor (validates config, secrets presence, dirs, SQLite)
+# doctor (validates config, secrets presence, dirs, SQLite; --network checks provider + Telegram)
 ./dist/dirness doctor
+./dist/dirness doctor --network
 
 # bootstrap a runtime home, then edit config.toml and secrets.toml (mode 0600)
 mkdir -p ~/.dirness && chmod 700 ~/.dirness
@@ -72,18 +75,18 @@ python3 bench/bench.py --name dirness-cli --runs 5 --warmup 1 -- \
   ./dist/dirness run --new "Reply with exactly: OK"
 ```
 
-Current surface (phases 0–10): config + secrets, `doctor`, SQLite + sessions,
-the turn loop with token budget, compaction and tool-output spill, all eight core tools `read` /
-`write` / `edit` / `bash` / `memory` / `skill_manage` / `delegate` / `schedule` with approval
-gate and grants, OpenAI-compatible and Anthropic streaming providers with retry, the skills store
-with prompt index and delta notes, `MEMORY.md` / `USER.md` snapshots, FTS5 search, the combined
-post-turn review, in-process delegate helpers, cron jobs with a single-timer scheduler, the
-extension API (tools, commands, hooks, provider kinds), the Telegram gateway, the web gateway with
-an embedded five-view static app (Chat, Sessions, Skills, Memory, Usage), and the always-on
-`dirness serve` process (single turn queue, scheduler, signal shutdown), plus the CLI: `chat`
-(slash commands, session titles), `sessions list|delete|rename`, `grants list|revoke`,
-`skills list|show`, `memory show`. Not built yet: `doctor --network` and Pi deployment/measurements
-(phase 11).
+Current surface (phases 0–11): config + secrets, `doctor` (full checks + `--network`), SQLite +
+sessions, the turn loop with token budget, compaction and tool-output spill, all eight core tools
+`read` / `write` / `edit` / `bash` / `memory` / `skill_manage` / `delegate` / `schedule` with
+approval gate and grants, OpenAI-compatible and Anthropic streaming providers with retry, the
+skills store with prompt index and delta notes, `MEMORY.md` / `USER.md` snapshots, FTS5 search,
+the combined post-turn review, in-process delegate helpers, cron jobs with a single-timer
+scheduler, the extension API (tools, commands, hooks, provider kinds), the Telegram gateway, the
+web gateway with an embedded five-view static app (Chat, Sessions, Skills, Memory, Usage), and the
+always-on `dirness serve` process (single turn queue, scheduler, signal shutdown), plus the CLI:
+`chat` (slash commands, session titles), `sessions list|delete|rename`, `grants list|revoke`,
+`skills list|show`, `memory show`. Install on the Pi with `docs/INSTALL.md`; Pi measurements are
+pending in `docs/measurements/2026-12-31-pi-serve.md` (run `bench/measure-pi.py` on the Pi).
 
 Minimum provider config for a real turn (opencode-go example; the key value goes in
 `secrets.toml` as `opencode_go` or `DIRNESS_SECRET_OPENCODE_GO`, never in `config.toml`):

@@ -88,15 +88,58 @@ export function closeDatabase(db: Db): void {
   db.close();
 }
 
+export interface DatabaseInspection {
+  schemaVersion: number;
+  integrity: string;
+  foreignKeyViolations: number;
+  counts: Record<string, number>;
+  jobs: { total: number; enabled: number };
+}
+
+const COUNTED_TABLES = [
+  "meta",
+  "sessions",
+  "entries",
+  "message_search",
+  "bindings",
+  "skill_usage",
+  "cron_jobs",
+  "approvals",
+  "grants",
+  "usage",
+];
+
 /** Read-only checks for `dirness doctor`. Throws if the file cannot be opened. */
-export function inspectDatabase(file: string): { schemaVersion: number; integrity: string } {
+export function inspectDatabase(file: string): DatabaseInspection {
   const db = new Database(file, { readonly: true });
   try {
     const integrityRow = db.query("PRAGMA integrity_check").get() as { integrity_check?: string } | null;
     const versionRow = db.query("PRAGMA user_version").get() as { user_version?: number } | null;
+    const violations = db.query("PRAGMA foreign_key_check").all();
+    const counts: Record<string, number> = {};
+    for (const table of COUNTED_TABLES) {
+      try {
+        const row = db.query(`SELECT count(*) AS n FROM ${table}`).get() as { n: number };
+        counts[table] = row.n;
+      } catch {
+        counts[table] = 0;
+      }
+    }
+    let jobs = { total: 0, enabled: 0 };
+    try {
+      const row = db
+        .query("SELECT count(*) AS total, COALESCE(sum(CASE WHEN enabled = 1 THEN 1 ELSE 0 END), 0) AS enabled FROM cron_jobs")
+        .get() as { total: number; enabled: number };
+      jobs = { total: row.total, enabled: row.enabled };
+    } catch {
+      jobs = { total: 0, enabled: 0 };
+    }
     return {
       schemaVersion: versionRow?.user_version ?? 0,
       integrity: integrityRow?.integrity_check ?? "unknown",
+      foreignKeyViolations: violations.length,
+      counts,
+      jobs,
     };
   } finally {
     db.close();
