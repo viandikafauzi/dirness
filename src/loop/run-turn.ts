@@ -20,7 +20,9 @@ import { ApprovalGate, type ApprovalAsk } from "../tools/approvals.ts";
 import { createCoreTools } from "../tools/core.ts";
 import { ReadTracker } from "../tools/read-tracker.ts";
 import { createToolRegistry, type ToolRegistry } from "../tools/registry.ts";
-import { runTool } from "../tools/run-tool.ts";
+import { runTool, type RunToolOptions } from "../tools/run-tool.ts";
+import type { ExtCommand, HookName } from "../extensions/api.ts";
+import type { ExtensionHost } from "../extensions/loader.ts";
 import type {
   AssistantMessage,
   StopReason,
@@ -50,6 +52,8 @@ export interface TurnRunnerOptions {
   reviewProvider?: Provider;
   /** Called when schedule creates/removes a job (serve re-arms its scheduler). */
   onJobsChanged?: () => void;
+  /** Tools, commands, hooks, and provider kinds registered by loaded extensions. */
+  extensions?: ExtensionHost;
   clock?: () => number;
   newId?: (prefix?: string) => string;
 }
@@ -82,6 +86,8 @@ export interface TurnResult {
   error?: string;
 }
 
+const NO_COMMANDS: ReadonlyMap<string, ExtCommand> = new Map();
+
 export class TurnRunner {
   readonly registry: ToolRegistry;
   readonly approvals: ApprovalGate;
@@ -92,6 +98,9 @@ export class TurnRunner {
   readonly skillDeltas: SkillDeltaLog;
   readonly skillUsage: SkillUsageTracker;
   private readonly helperRegistry: ToolRegistry;
+  private readonly extensions: ExtensionHost | null;
+  private readonly hooks: ExtensionHost["hooks"] | null;
+  private readonly seenSessions = new Set<string>();
   private readonly db: Db;
   private readonly config: Config;
   private readonly paths: HomePaths;
@@ -123,6 +132,8 @@ export class TurnRunner {
     this.clock = options.clock ?? nowMs;
     this.makeId = options.newId ?? newId;
     this.secretValues = options.secretValues ?? [];
+    this.extensions = options.extensions ?? null;
+    this.hooks = this.extensions?.hooks ?? null;
     this.memory = new MemoryStore({
       memoryDir: options.paths.memoryDir,
       maxCharsMemory: options.config.memory.max_chars_memory,
@@ -158,10 +169,11 @@ export class TurnRunner {
         void sessionId;
         this.noteSkillRead(sessionId, path);
       },
+      toolHooks: this.toolHookCallbacks(),
     });
-    this.registry = createToolRegistry(
+    const baseTools =
       options.tools ??
-        createCoreTools(options.config, {
+      createCoreTools(options.config, {
           memory: {
             store: this.memory,
             db: options.db,
@@ -188,8 +200,8 @@ export class TurnRunner {
             newId: this.makeId,
             ...(options.onJobsChanged === undefined ? {} : { onJobsChanged: options.onJobsChanged }),
           },
-        }),
-    );
+        });
+    this.registry = createToolRegistry([...baseTools, ...(this.extensions?.tools ?? [])]);
     this.approvals = new ApprovalGate({
       db: options.db,
       timeoutMs: options.config.tools.approval_timeout_seconds * 1000,
@@ -213,6 +225,29 @@ export class TurnRunner {
       delegateEnabled: true,
       scheduleEnabled: true,
     });
+  }
+
+  /** Commands registered by extensions (name without slash -> command). */
+  get extensionCommands(): ReadonlyMap<string, ExtCommand> {
+    return this.extensions?.commands ?? NO_COMMANDS;
+  }
+
+  private toolHookCallbacks(): Pick<RunToolOptions, "beforeToolCall" | "afterToolCall"> {
+    const hooks = this.hooks;
+    if (hooks === null) return {};
+    return {
+      beforeToolCall: (payload) => hooks.runBeforeToolCall(payload),
+      afterToolCall: (payload) => hooks.runAfterToolCall(payload),
+    };
+  }
+
+  private async notifyHook(event: HookName, payload: Record<string, unknown>): Promise<void> {
+    if (this.hooks !== null) await this.hooks.notify(event, payload);
+  }
+
+  /** Emit sessionEnd for a session that is ending (/new, delete hooks). */
+  async emitSessionEnd(sessionId: string): Promise<void> {
+    await this.notifyHook("sessionEnd", { sessionId });
   }
 
   /** Record one provider call's usage into the active turn's batched metadata (or directly). */
@@ -251,6 +286,10 @@ export class TurnRunner {
   async run(input: RunTurnInput): Promise<TurnResult> {
     const session = getSession(this.db, input.sessionId);
     if (session === undefined) throw new Error(`session not found: ${input.sessionId}`);
+    if (!this.seenSessions.has(session.id)) {
+      this.seenSessions.add(session.id);
+      await this.notifyHook("sessionStart", { sessionId: session.id, source: session.source });
+    }
     const emit: TurnEventSink = input.emit ?? (() => undefined);
     const signal = input.signal;
     const turnId = this.makeId("turn");
@@ -319,7 +358,20 @@ export class TurnRunner {
     };
 
     const send = async (request: StreamRequest): Promise<AssistantMessage> => {
+      await this.notifyHook("beforeModelCall", {
+        sessionId: session.id,
+        turnId,
+        model: request.model,
+        messageCount: request.messages.length,
+      });
       const assistant = await streamAssistant(this.provider, request, signal, emit);
+      await this.notifyHook("afterModelCall", {
+        sessionId: session.id,
+        turnId,
+        model: request.model,
+        stopReason: assistant.stopReason,
+        usage: assistant.usage,
+      });
       this.tokenScale.update(session.id, estimateRequestTokens(request), assistant.usage?.inputTokens);
       if (assistant.usage !== undefined) {
         usage.inputTokens += assistant.usage.inputTokens ?? 0;
@@ -428,6 +480,7 @@ export class TurnRunner {
             registry: this.registry,
             logger: this.logger,
             inlineChars: this.config.context.tool_result_inline_chars,
+            ...this.toolHookCallbacks(),
           });
         }
         const isError = result.isError === true;
@@ -454,6 +507,12 @@ export class TurnRunner {
       });
       writeMetadata();
     }
+    await this.notifyHook("turnEnd", {
+      sessionId: session.id,
+      turnId,
+      stopReason: lastStop,
+      usage,
+    });
     emit({
       type: "turn_end",
       stopReason: lastStop,

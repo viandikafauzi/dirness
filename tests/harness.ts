@@ -34,7 +34,7 @@ export async function makeHarness(options: HarnessOptions = {}): Promise<TestHar
   if (options.configText !== undefined) await writeConfig(tmp.dir, options.configText);
   const loaded = loadConfig({ home: tmp.dir });
   const config = loaded.config;
-  const paths = resolvePaths(tmp.dir, config.agent.workspace);
+  const paths = resolvePaths(tmp.dir, config.agent.workspace, config.extensions.dir);
   await ensureHomeDirs(paths);
   const db = openDatabase(paths.dbFile, config.storage);
   const provider = new FakeProvider();

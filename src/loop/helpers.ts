@@ -9,7 +9,7 @@ import type { ApprovalGate } from "../tools/approvals.ts";
 import type { DelegateHelperResult } from "../tools/delegate.ts";
 import type { ReadTracker } from "../tools/read-tracker.ts";
 import type { ToolRegistry } from "../tools/registry.ts";
-import { runTool } from "../tools/run-tool.ts";
+import { runTool, type RunToolOptions } from "../tools/run-tool.ts";
 import type { StopReason, StreamUsage, ToolContext, ToolResult } from "../types.ts";
 import { buildHelperSystemPrompt, buildRequest } from "./request.ts";
 import { streamAssistant } from "./stream.ts";
@@ -28,6 +28,8 @@ export interface HelperRunDeps {
   recordUsage: (received: StreamUsage | undefined) => void;
   /** Optional skill-read usage hook (helpers can read skill files). */
   onRead?: (sessionId: string, realPath: string) => void;
+  /** Extension tool hooks (before/afterToolCall) apply to helper tool calls too. */
+  toolHooks?: Pick<RunToolOptions, "beforeToolCall" | "afterToolCall">;
 }
 
 async function runOneHelper(
@@ -166,6 +168,7 @@ async function runOneHelper(
               registry: deps.helperRegistry,
               logger: deps.logger,
               inlineChars: deps.config.context.tool_result_inline_chars,
+              ...(deps.toolHooks ?? {}),
             },
           );
         }

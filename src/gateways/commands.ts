@@ -1,3 +1,4 @@
+import type { ExtCommand } from "../extensions/api.ts";
 import type { Config } from "../config/types.ts";
 import type { Db } from "../platform/sqlite.ts";
 import { deleteBinding, getSession, setSessionTitle } from "../sessions/store.ts";
@@ -17,6 +18,14 @@ export interface CommandContext {
   stopActiveTurn: () => boolean;
   /** Summarize older history on a session now; resolves the line to show. */
   compactNow: (sessionId: string) => Promise<string>;
+  /** Extension commands by name (without leading slash). */
+  extensionCommands?: ReadonlyMap<string, ExtCommand>;
+  /** True when a turn is active in that session. */
+  turnActiveFor?: (sessionId: string) => boolean;
+  /** Active turn/queue state for /status. */
+  turnInfo?: () => { active: boolean; queueLength: number };
+  /** Hook seam when /new ends the bound session. */
+  endSession?: (sessionId: string) => Promise<void> | void;
 }
 
 export interface CommandResult {
@@ -56,12 +65,13 @@ export function parseSlashInput(line: string): { name: string; args: string } {
 function statusLines(ctx: CommandContext): string[] {
   const session = ctx.sessionId !== undefined ? getSession(ctx.db, ctx.sessionId) : undefined;
   const jobs = ctx.db.query("SELECT count(*) AS n FROM cron_jobs WHERE enabled = 1").get() as { n: number };
+  const info = ctx.turnInfo?.() ?? { active: false, queueLength: 0 };
   return [
     `model: ${ctx.config.agent.provider}/${ctx.config.agent.model}`,
     `session: ${session?.id ?? "(none)"}`,
     `title: ${session?.title ?? "(untitled)"}`,
-    "turn: idle",
-    "queue: 0",
+    `turn: ${info.active ? "active" : "idle"}`,
+    `queue: ${info.queueLength}`,
     `skills: ${ctx.skills.list().length}`,
     `jobs: ${jobs.n}`,
     `version: ${VERSION}`,
@@ -77,11 +87,15 @@ export async function executeSlashCommand(line: string, ctx: CommandContext): Pr
     };
   }
   if (name === "/new") {
+    if (ctx.sessionId !== undefined) await ctx.endSession?.(ctx.sessionId);
     deleteBinding(ctx.db, ctx.bindingKey);
     return { output: ["new session will start on the next message"] };
   }
   if (name === "/compact") {
     if (ctx.sessionId === undefined) return { output: ["no session yet; send a message first"] };
+    if (ctx.turnActiveFor?.(ctx.sessionId) === true) {
+      return { output: ["cannot compact while a turn is active in this session"] };
+    }
     return { output: [await ctx.compactNow(ctx.sessionId)] };
   }
   if (name === "/stop") {
@@ -109,6 +123,24 @@ export async function executeSlashCommand(line: string, ctx: CommandContext): Pr
     }
     setSessionTitle(ctx.db, ctx.sessionId, args);
     return { output: [`title set: ${args}`] };
+  }
+  const commandName = name.startsWith("/") ? name.slice(1) : name;
+  const extension = ctx.extensionCommands?.get(commandName);
+  if (extension !== undefined) {
+    try {
+      const result = await extension.handler({
+        args,
+        raw: line.trim(),
+        bindingKey: ctx.bindingKey,
+        ...(ctx.sessionId === undefined ? {} : { sessionId: ctx.sessionId }),
+        db: ctx.db,
+        config: ctx.config,
+      });
+      if (typeof result !== "string") return { output: [] };
+      return { output: result === "" ? [] : result.split("\n") };
+    } catch (error) {
+      return { output: [`${name}: ${error instanceof Error ? error.message : String(error)}`] };
+    }
   }
   return { output: [`unknown command ${name} (try /help)`] };
 }

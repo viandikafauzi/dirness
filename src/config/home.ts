@@ -20,11 +20,15 @@ export interface HomePaths {
   workspaceDir: string;
 }
 
-export function resolvePaths(home: string, workspaceSetting = ""): HomePaths {
+export function resolvePaths(home: string, workspaceSetting = "", extensionsSetting = ""): HomePaths {
   const workspaceDir =
     workspaceSetting.trim() === ""
       ? joinPath(home, "workspace")
       : resolveUserPath(workspaceSetting.trim(), home, homedir());
+  const extensionsDir =
+    extensionsSetting.trim() === ""
+      ? joinPath(home, "extensions")
+      : resolveUserPath(extensionsSetting.trim(), home, homedir());
   return {
     home,
     configFile: joinPath(home, "config.toml"),
@@ -32,7 +36,7 @@ export function resolvePaths(home: string, workspaceSetting = ""): HomePaths {
     dbFile: joinPath(home, "dirness.db"),
     skillsDir: joinPath(home, "skills"),
     memoryDir: joinPath(home, "memory"),
-    extensionsDir: joinPath(home, "extensions"),
+    extensionsDir,
     toolOutputDir: joinPath(home, "tool-output"),
     workspaceDir,
   };

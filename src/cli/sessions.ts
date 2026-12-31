@@ -25,7 +25,7 @@ export async function cmdSessions(argv: string[], io: CliIo = {}): Promise<numbe
     const home = resolveDirnessHome(env);
     const loaded = loadConfig({ home, env });
     const config = loaded.config;
-    const paths = resolvePaths(home, config.agent.workspace);
+    const paths = resolvePaths(home, config.agent.workspace, config.extensions.dir);
     await ensureHomeDirs(paths);
     const db = openDatabase(paths.dbFile, config.storage);
     try {

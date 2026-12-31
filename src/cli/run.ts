@@ -8,6 +8,7 @@ import { closeDatabase, openDatabase, type Db } from "../platform/sqlite.ts";
 import { createProviderForAgent } from "../providers/registry.ts";
 import type { Provider } from "../providers/types.ts";
 import { deleteBinding, resolveBinding } from "../sessions/store.ts";
+import { loadExtensions, type ExtensionHost } from "../extensions/loader.ts";
 import { TurnRunner } from "../loop/run-turn.ts";
 import type { ApprovalAsk, PendingApproval } from "../tools/approvals.ts";
 import type { ApprovalDecision } from "../types.ts";
@@ -99,6 +100,8 @@ export interface OneShotOptions {
   reviewProvider?: Provider;
   /** Resolved secret values refused in memory/skill writes. */
   secretValues?: string[];
+  /** Loaded extensions; when omitted, runOneShot loads them from the extensions dir. */
+  extensions?: ExtensionHost;
 }
 
 /** Run one turn on `cli:<session>` and print the final text. */
@@ -110,6 +113,14 @@ export async function runOneShot(options: OneShotOptions): Promise<number> {
     provider: options.config.agent.provider,
   });
   const signal = options.signal ?? new AbortController().signal;
+  const extensions =
+    options.extensions ??
+    (await loadExtensions({
+      dir: options.paths.extensionsDir,
+      enabled: options.config.extensions.enabled,
+      settings: options.config.extensions.settings,
+      logger: options.logger,
+    }));
   const runner = new TurnRunner({
     db: options.db,
     config: options.config,
@@ -119,6 +130,7 @@ export async function runOneShot(options: OneShotOptions): Promise<number> {
     ask: options.ask,
     secretValues: options.secretValues,
     reviewProvider: options.reviewProvider,
+    extensions,
   });
   const result = await runner.run({
     sessionId: session.id,
@@ -155,7 +167,7 @@ export async function cmdRun(argv: string[], io: CliIo = {}): Promise<number> {
     const home = resolveDirnessHome(env);
     const loaded = loadConfig({ home, env });
     const { store } = loadSecrets(home, env);
-    const paths = resolvePaths(home, loaded.config.agent.workspace);
+    const paths = resolvePaths(home, loaded.config.agent.workspace, loaded.config.extensions.dir);
     await ensureHomeDirs(paths);
     const db = openDatabase(paths.dbFile, loaded.config.storage);
     try {

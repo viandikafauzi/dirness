@@ -3,7 +3,7 @@
 Written for an agent operating dirness on the Pi. Run commands literally; where output matters it
 is stated. Repo root: `/home/pi/dirness`. Runtime home: `~/.dirness` (override `DIRNESS_HOME`).
 
-## What exists right now (phases 0–7)
+## What exists right now (phases 0–8)
 
 - CLI commands: `doctor`, `run`, `chat`, `skills list|show`, `memory show`,
   `sessions list|delete|rename`, `grants list|revoke`, `--version`, `--help`.
@@ -20,7 +20,12 @@ is stated. Repo root: `/home/pi/dirness`. Runtime home: `~/.dirness` (override `
   `src/cron/scheduler.ts` (single timer capped at 60 s, missed runs skipped) and
   `src/cron/jobs.ts` (prompt turns in `cron_<jobId>`, shell jobs captured to `tool-output/cron/`).
   The scheduler starts in `serve` (phase 9).
-- Not built yet: `serve`, extensions, Telegram, web, `doctor --network`.
+- Extensions: `src/extensions/api.ts` (`ExtApi`, hooks, commands), `hooks.ts` (ordered dispatch
+  with block/override semantics), `loader.ts` (`<extensions.dir>/<name>/index.{ts,js}` sorted,
+  factory isolation, tool/command/provider collision skips). `[extensions] dir` config key.
+  Extension tools freeze after the core eight; extension commands answer via `/name` with no
+  model call; `doctor` lists loaded count and load failures.
+- Not built yet: `serve`, Telegram, web, `doctor --network`.
   `serve` exits 1 with "not implemented yet". Do not document those as available.
 
 ## 1. Prerequisites
@@ -37,7 +42,7 @@ export PATH="$HOME/.bun/bin:$PATH"
 
 ```bash
 cd /home/pi/dirness
-bun run check          # tsc --noEmit + bun test  -> "89 pass, 0 fail" at phase 7
+bun run check          # tsc --noEmit + bun test  -> "93 pass, 0 fail" at phase 8
 bun run build          # -> dist/dirness (bun-linux-arm64, ~109 MB)
 ./dist/dirness --version
 ```
@@ -260,6 +265,8 @@ model/prompt/provider.
   `validate.ts`, `registry.ts`, `spill.ts`, `paths.ts`, `read-tracker.ts`.
 - `src/cron/` → `expr.ts` (5-field cron parse + timezone next-run), `store.ts` (job CRUD,
   validation), `scheduler.ts` (single timer, fire due jobs), `jobs.ts` (prompt/shell runners).
+- `src/extensions/` → `api.ts` (`ExtApi`, hook/command types), `hooks.ts` (ordered dispatch,
+  block/override), `loader.ts` (load `<extensions.dir>/<name>/index.{ts,js}`, collisions).
 - `src/skills/` → `store.ts` (SKILL.md parse/validate/atomic writes, `renderSkillsBlock`),
   `deltas.ts` (per-session delta notes), `usage.ts` (usage events + batched apply),
   `review.ts` (combined post-turn review).

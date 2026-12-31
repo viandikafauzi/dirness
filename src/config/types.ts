@@ -74,6 +74,8 @@ export interface CronConfig {
 
 export interface ExtensionsConfig {
   enabled: boolean;
+  /** Extension directory; empty means $DIRNESS_HOME/extensions. */
+  dir: string;
   /** Per-extension options from `[extensions.<name>]` tables. */
   settings: Record<string, Record<string, unknown>>;
 }
@@ -172,6 +174,7 @@ export function createDefaultConfig(): Config {
     },
     extensions: {
       enabled: true,
+      dir: "",
       settings: {},
     },
     storage: {

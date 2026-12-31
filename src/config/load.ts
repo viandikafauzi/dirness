@@ -448,9 +448,11 @@ function validateConfig(rootValue: unknown, file: string): Config {
 
   {
     const t = v.section(root, "extensions");
+    // `[extensions.<name>]` tables are per-extension config; only enabled/dir are reserved.
     config.extensions.enabled = v.bool(t, "enabled", d.extensions.enabled, "extensions");
+    config.extensions.dir = v.str(t, "dir", d.extensions.dir, "extensions");
     for (const [key, value] of Object.entries(t)) {
-      if (key === "enabled") continue;
+      if (key === "enabled" || key === "dir") continue;
       if (!isTable(value)) v.fail(`"extensions.${key}" must be a table`);
       config.extensions.settings[key] = { ...(value as Table) };
     }

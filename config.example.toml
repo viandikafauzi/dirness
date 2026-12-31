@@ -70,8 +70,8 @@ max_shell_timeout_seconds = 300
 
 [extensions]
 enabled = true
-# Directory is fixed: $DIRNESS_HOME/extensions/<name>/index.ts
-# Per-extension options are passed to the extension as config.extensions.<name>:
+dir = ""                         # "" = $DIRNESS_HOME/extensions
+# Per-extension options are passed to the extension as api.config:
 # [extensions.hello]
 # greeting = "hi"
 

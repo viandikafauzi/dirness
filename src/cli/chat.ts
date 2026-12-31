@@ -6,6 +6,7 @@ import type { Config } from "../config/types.ts";
 import { executeSlashCommand, parseSlashInput, type CommandContext } from "../gateways/commands.ts";
 import type { TurnEvent } from "../loop/events.ts";
 import { TurnRunner } from "../loop/run-turn.ts";
+import { loadExtensions, type ExtensionHost } from "../extensions/loader.ts";
 import { createLogger } from "../platform/log.ts";
 import { closeDatabase, openDatabase, type Db } from "../platform/sqlite.ts";
 import { createLineReader, type LineReader } from "../platform/stdio.ts";
@@ -62,6 +63,8 @@ export interface ChatOptions {
   session?: string;
   reviewProvider?: Provider;
   secretValues?: string[];
+  /** Loaded extensions; when omitted, runChat loads them from the extensions dir. */
+  extensions?: ExtensionHost;
 }
 
 /**
@@ -73,6 +76,14 @@ export async function runChat(options: ChatOptions): Promise<number> {
   const sessionName = options.session ?? "chat";
   const bindingKey = `cli:${sessionName}`;
   const { db, config, paths, logger } = options;
+  const extensions =
+    options.extensions ??
+    (await loadExtensions({
+      dir: paths.extensionsDir,
+      enabled: config.extensions.enabled,
+      settings: config.extensions.settings,
+      logger,
+    }));
   const runner = new TurnRunner({
     db,
     config,
@@ -82,6 +93,7 @@ export async function runChat(options: ChatOptions): Promise<number> {
     ask: options.ask,
     secretValues: options.secretValues,
     reviewProvider: options.reviewProvider,
+    extensions,
   });
 
   let activeController: AbortController | null = null;
@@ -102,6 +114,10 @@ export async function runChat(options: ChatOptions): Promise<number> {
       return true;
     },
     compactNow: async (sessionId) => runner.compactNow(sessionId, new AbortController().signal),
+    extensionCommands: runner.extensionCommands,
+    turnActiveFor: (sessionId) => activeController !== null && currentSessionId() === sessionId,
+    turnInfo: () => ({ active: activeController !== null, queueLength: 0 }),
+    endSession: async (sessionId) => runner.emitSessionEnd(sessionId),
   });
 
   options.err(
@@ -213,7 +229,7 @@ export async function cmdChat(argv: string[], io: CliIo = {}): Promise<number> {
     const loaded = loadConfig({ home, env });
     const { store } = loadSecrets(home, env);
     const config = loaded.config;
-    const paths = resolvePaths(home, config.agent.workspace);
+    const paths = resolvePaths(home, config.agent.workspace, config.extensions.dir);
     await ensureHomeDirs(paths);
     const db = openDatabase(paths.dbFile, config.storage);
     try {

@@ -37,3 +37,15 @@ export function createCoreTools(config: Config, deps: CoreToolDeps = {}): Tool[]
   if (deps.schedule !== undefined) tools.push(createScheduleTool(deps.schedule));
   return tools;
 }
+
+/** The eight core tool names in schema order (D04); extensions may not reuse them. */
+export const CORE_TOOL_NAMES: readonly string[] = [
+  "read",
+  "write",
+  "edit",
+  "bash",
+  "memory",
+  "skill_manage",
+  "delegate",
+  "schedule",
+];

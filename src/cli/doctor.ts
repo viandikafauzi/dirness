@@ -2,7 +2,9 @@ import { resolveDirnessHome, resolvePaths } from "../config/home.ts";
 import { loadConfig } from "../config/load.ts";
 import { loadSecrets, type SecretStore } from "../config/secrets.ts";
 import type { Config } from "../config/types.ts";
+import { loadExtensions } from "../extensions/loader.ts";
 import { statSyncOrNull } from "../platform/fs.ts";
+import { createLogger } from "../platform/log.ts";
 import { bunVersion, runtimeArch } from "../platform/runtime.ts";
 import { inspectDatabase } from "../platform/sqlite.ts";
 import { VERSION } from "../version.ts";
@@ -72,7 +74,7 @@ export async function runDoctor(options: DoctorOptions = {}): Promise<number> {
     }
   }
 
-  const paths = resolvePaths(home, config?.agent.workspace ?? "");
+  const paths = resolvePaths(home, config?.agent.workspace ?? "", config?.extensions.dir ?? "");
   const dirs: Array<[string, string]> = [
     ["home", paths.home],
     ["skills", paths.skillsDir],
@@ -85,6 +87,19 @@ export async function runDoctor(options: DoctorOptions = {}): Promise<number> {
     const stat = statSyncOrNull(dir);
     if (stat !== null && stat.isDirectory()) ok(`dir ${label} ${dir}`);
     else warn(`dir ${label} ${dir} missing (dirness serve creates it)`);
+  }
+
+  try {
+    const host = await loadExtensions({
+      dir: paths.extensionsDir,
+      enabled: config?.extensions.enabled ?? true,
+      settings: config?.extensions.settings ?? {},
+      logger: createLogger({ level: "error", write: () => undefined }),
+    });
+    for (const failure of host.failures) warn(`extension ${failure.name} failed: ${failure.error}`);
+    ok(`extensions ${host.loaded.length} loaded`);
+  } catch (error) {
+    fail(`extensions ${error instanceof Error ? error.message : String(error)}`);
   }
 
   if (options.network) {

@@ -4,6 +4,12 @@ import * as fs from "node:fs";
 import { promises as fsp } from "node:fs";
 import * as nodePath from "node:path";
 import * as os from "node:os";
+import { pathToFileURL } from "node:url";
+
+/** file:// URL for dynamic import of a local module. */
+export function fileUrl(p: string): string {
+  return pathToFileURL(p).href;
+}
 
 export function homedir(): string {
   return os.homedir();

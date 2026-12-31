@@ -10,6 +10,21 @@ export interface RunToolOptions {
   logger: Logger;
   /** context.tool_result_inline_chars: results longer than this spill to a file. */
   inlineChars: number;
+  beforeToolCall?: (payload: {
+    sessionId: string;
+    turnId: string;
+    toolCallId: string;
+    tool: string;
+    args: Record<string, unknown>;
+  }) => { block: true; reason?: string } | null | undefined | Promise<{ block: true; reason?: string } | null | undefined>;
+  afterToolCall?: (payload: {
+    sessionId: string;
+    turnId: string;
+    toolCallId: string;
+    tool: string;
+    args: Record<string, unknown>;
+    result: { content: string; isError: boolean };
+  }) => { content?: string; isError?: boolean } | null | undefined | Promise<{ content?: string; isError?: boolean } | null | undefined>;
 }
 
 function errorMessage(error: unknown): string {
@@ -31,6 +46,26 @@ export async function runTool(call: ToolCall, ctx: ToolContext, options: RunTool
   const validationError = validateArguments(tool.parameters, call.arguments);
   if (validationError !== null) {
     return { content: `invalid arguments for ${tool.name}: ${validationError}`, isError: true };
+  }
+
+  if (options.beforeToolCall !== undefined) {
+    try {
+      const blocked = await options.beforeToolCall({
+        sessionId: ctx.sessionId,
+        turnId: ctx.turnId,
+        toolCallId: ctx.toolCallId,
+        tool: tool.name,
+        args: call.arguments,
+      });
+      if (blocked !== null && blocked !== undefined && blocked.block === true) {
+        return {
+          content: blocked.reason !== undefined && blocked.reason !== "" ? blocked.reason : `${tool.name}: blocked by extension hook`,
+          isError: true,
+        };
+      }
+    } catch (error) {
+      options.logger.warn("hook_failed", { event: "beforeToolCall", tool: tool.name, error: errorMessage(error) });
+    }
   }
 
   if (tool.requiresApproval !== undefined) {
@@ -60,8 +95,27 @@ export async function runTool(call: ToolCall, ctx: ToolContext, options: RunTool
   } catch (error) {
     result = { content: `${tool.name} failed: ${errorMessage(error)}`, isError: true };
   }
-  const content = typeof result.content === "string" ? result.content : String(result.content);
-  const isError = result.isError === true;
+  let content = typeof result.content === "string" ? result.content : String(result.content);
+  let isError = result.isError === true;
+
+  if (options.afterToolCall !== undefined) {
+    try {
+      const override = await options.afterToolCall({
+        sessionId: ctx.sessionId,
+        turnId: ctx.turnId,
+        toolCallId: ctx.toolCallId,
+        tool: tool.name,
+        args: call.arguments,
+        result: { content, isError },
+      });
+      if (override !== null && override !== undefined) {
+        if (typeof override.content === "string") content = override.content;
+        if (typeof override.isError === "boolean") isError = override.isError;
+      }
+    } catch (error) {
+      options.logger.warn("hook_failed", { event: "afterToolCall", tool: tool.name, error: errorMessage(error) });
+    }
+  }
 
   if (content.length > options.inlineChars) {
     const spillPath = joinPath(ctx.toolOutputDir, `${safeFileName(ctx.toolCallId)}.txt`);

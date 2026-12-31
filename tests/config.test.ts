@@ -17,6 +17,7 @@ describe("loadConfig", () => {
       expect(loaded.config.telegram.enabled).toBe(true);
       expect(loaded.config.telegram.allow_users).toEqual([]);
       expect(loaded.config.web.port).toBe(8787);
+      expect(loaded.config.extensions.dir).toBe("");
       expect(loaded.config.storage.synchronous).toBe("normal");
       expect(Object.keys(loaded.config.providers)).toHaveLength(0);
     } finally {
