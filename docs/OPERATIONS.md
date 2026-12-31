@@ -3,7 +3,7 @@
 Written for an agent operating dirness on the Pi. Run commands literally; where output matters it
 is stated. Repo root: `/home/pi/dirness`. Runtime home: `~/.dirness` (override `DIRNESS_HOME`).
 
-## What exists right now (phases 0–9)
+## What exists right now (phases 0–10)
 
 - CLI commands: `serve`, `doctor`, `run`, `chat`, `skills list|show`, `memory show`,
   `sessions list|delete|rename`, `grants list|revoke`, `--version`, `--help`.
@@ -25,13 +25,18 @@ is stated. Repo root: `/home/pi/dirness`. Runtime home: `~/.dirness` (override `
   Extension tools freeze after the core eight; extension commands answer via `/name` with no
   model call; `doctor` lists loaded count and load failures.
 - Serve + Telegram: `src/serve.ts` boots the process (expire approvals, extensions, scheduler,
-  Telegram poller, ready line, signal shutdown), `src/gateways/turn-service.ts` (one active turn +
-  FIFO queue max 10), `src/gateways/router.ts` (approval + delivery routing by chat key),
-  `src/gateways/telegram.ts` (long poll, allowlist, plain chunked replies, typing action every
-  4 s, inline approval buttons, callback queries, `/approve` `/deny`, shared slash commands,
-  offset in `meta`). `dirness serve` handles SIGTERM/SIGINT.
-- Not built yet: web gateway/app, `doctor --network`, real Pi deployment/measurements (phase 10-11).
-  `serve` currently leaves web off; `doctor --network` still prints a skip line.
+  Telegram poller, web server, ready line, signal shutdown), `src/gateways/turn-service.ts` (one
+  active turn + FIFO queue max 10), `src/gateways/router.ts` (approval + delivery routing by chat
+  key), `src/gateways/telegram.ts` (long poll, allowlist, plain chunked replies, typing action
+  every 4 s, inline approval buttons, callback queries, `/approve` `/deny`, shared slash
+  commands, offset in `meta`). `dirness serve` handles SIGTERM/SIGINT.
+- Web: `src/gateways/web.ts` (bearer auth before `/api/*`, NDJSON turn stream, approval endpoint,
+  sessions/skills/memory/usage endpoints, delete session, static assets embedded via
+  `src/platform/http.ts` `Bun.serve` wrapper), `web/index.html`, `web/app.js`, `web/style.css`
+  (five views: Chat, Sessions, Skills, Memory, Usage; vanilla JS; no external resources).
+  `serve` listens on `web.bind:web.port` when enabled and prints the real port in the ready line.
+- Not built yet: `doctor --network`, real Pi deployment/measurements (phase 11). `doctor --network`
+  still prints a skip line.
 
 ## 1. Prerequisites
 
@@ -47,7 +52,7 @@ export PATH="$HOME/.bun/bin:$PATH"
 
 ```bash
 cd /home/pi/dirness
-bun run check          # tsc --noEmit + bun test  -> "102 pass, 0 fail" at phase 9
+bun run check          # tsc --noEmit + bun test  -> "110 pass, 0 fail" at phase 10
 bun run build          # -> dist/dirness (bun-linux-arm64, ~109 MB)
 ./dist/dirness --version
 ```
@@ -276,7 +281,10 @@ model/prompt/provider.
   Telegram, ready line, stop). `src/cli/serve.ts` → `dirness serve` signal wait.
 - `src/gateways/` → `commands.ts` (shared slash commands), `turn-service.ts` (single active turn,
   FIFO queue max 10), `router.ts` (approval/delivery routing), `telegram.ts` (long poll, chunking,
-  typing, buttons, commands); `web.ts` lands phase 10.
+  typing, buttons, commands), `web.ts` (bearer auth, NDJSON stream, approvals, sessions, skills,
+  memory, usage, delete session).
+- `src/platform/http.ts` → `Bun.serve` wrapper + embedded `web/` text assets. `web/` →
+  `index.html`, `app.js`, `style.css` (five views, no external resources).
 - `src/skills/` → `store.ts` (SKILL.md parse/validate/atomic writes, `renderSkillsBlock`),
   `deltas.ts` (per-session delta notes), `usage.ts` (usage events + batched apply),
   `review.ts` (combined post-turn review).

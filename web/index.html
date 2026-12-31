@@ -1,0 +1,78 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>dirness</title>
+  <link rel="stylesheet" href="/style.css" />
+</head>
+<body>
+  <header class="topbar">
+    <span class="brand">dirness</span>
+    <nav id="tabs" aria-label="views">
+      <button data-view="chat" class="tab active">Chat</button>
+      <button data-view="sessions" class="tab">Sessions</button>
+      <button data-view="skills" class="tab">Skills</button>
+      <button data-view="memory" class="tab">Memory</button>
+      <button data-view="usage" class="tab">Usage</button>
+    </nav>
+    <button id="token-button" class="ghost" title="Set bearer token">token</button>
+  </header>
+
+  <main>
+    <section id="auth" class="view auth hidden">
+      <h2>API token</h2>
+      <p>Enter the bearer token from <code>web.token</code> in your secrets file. It is stored in this browser only.</p>
+      <form id="auth-form">
+        <input id="auth-input" type="password" autocomplete="off" placeholder="token" />
+        <button type="submit">Save</button>
+      </form>
+      <p id="auth-error" class="error"></p>
+    </section>
+
+    <section id="view-chat" class="view active">
+      <div class="chat-bar">
+        <select id="chat-session" aria-label="session"></select>
+        <button id="new-session">New session</button>
+      </div>
+      <div id="messages" class="messages"></div>
+      <form id="chat-form" class="composer">
+        <textarea id="chat-input" rows="2" placeholder="Message dirness"></textarea>
+        <button type="submit" id="send-button">Send</button>
+      </form>
+    </section>
+
+    <section id="view-sessions" class="view">
+      <h2>Sessions</h2>
+      <ul id="sessions-list" class="list"></ul>
+    </section>
+
+    <section id="view-skills" class="view">
+      <h2>Skills</h2>
+      <div class="split">
+        <ul id="skills-list" class="list"></ul>
+        <div id="skill-viewer" class="viewer"></div>
+      </div>
+    </section>
+
+    <section id="view-memory" class="view">
+      <h2>Memory</h2>
+      <div id="memory-view"></div>
+    </section>
+
+    <section id="view-usage" class="view">
+      <div class="usage-bar">
+        <h2>Usage</h2>
+        <select id="usage-range">
+          <option value="day">day</option>
+          <option value="week">week</option>
+          <option value="month">month</option>
+          <option value="all">all</option>
+        </select>
+      </div>
+      <div id="usage-view"></div>
+    </section>
+  </main>
+  <script src="/app.js"></script>
+</body>
+</html>

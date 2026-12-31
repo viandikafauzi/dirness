@@ -157,3 +157,25 @@ export function realPathSync(p: string): string | null {
 export function isDirectory(p: string): boolean {
   return statSyncOrNull(p)?.isDirectory() === true;
 }
+
+/** Relative file paths under `root` (sorted), recursing up to maxDepth. Missing dir -> []. */
+export async function walkFiles(root: string, maxDepth = 3): Promise<string[]> {
+  const found: string[] = [];
+  const visit = async (dir: string, prefix: string, depth: number): Promise<void> => {
+    if (depth > maxDepth) return;
+    let entries;
+    try {
+      entries = await fsp.readdir(dir, { withFileTypes: true });
+    } catch {
+      return;
+    }
+    entries.sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0));
+    for (const entry of entries) {
+      const rel = prefix === "" ? entry.name : `${prefix}/${entry.name}`;
+      if (entry.isDirectory()) await visit(joinPath(dir, entry.name), rel, depth + 1);
+      else if (entry.isFile()) found.push(rel);
+    }
+  };
+  await visit(root, "", 0);
+  return found;
+}

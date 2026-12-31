@@ -9,6 +9,7 @@ import { loadExtensions, type ExtensionHost } from "./extensions/loader.ts";
 import { GatewayRouter } from "./gateways/router.ts";
 import { TelegramGateway } from "./gateways/telegram.ts";
 import { TurnService } from "./gateways/turn-service.ts";
+import { WebGateway } from "./gateways/web.ts";
 import { TurnRunner } from "./loop/run-turn.ts";
 import type { TurnResult } from "./loop/run-turn.ts";
 import { createLogger, type Logger } from "./platform/log.ts";
@@ -42,6 +43,7 @@ export interface ServeHandle {
   scheduler: Scheduler;
   extensions: ExtensionHost;
   telegram: TelegramGateway | null;
+  web: WebGateway | null;
   router: GatewayRouter;
   port: number | null;
   readyLine: string;
@@ -195,8 +197,28 @@ export async function startServe(options: StartServeOptions = {}): Promise<Serve
     telegram.start();
   }
 
-  const port: number | null = null; // web gateway lands in phase 10
-  const readyLine = `dirness ${VERSION} ready port=${port === null ? "-" : port} telegram=${config.telegram.enabled ? "on" : "off"} web=off skills=${runner.skills.list().length} extensions=${extensions.loaded.length} jobs=${countEnabledJobs(db)}`;
+  let web: WebGateway | null = null;
+  if (config.web.enabled) {
+    const webToken = store.get(config.web.token) ?? "";
+    web = new WebGateway({
+      token: webToken,
+      db,
+      config,
+      logger,
+      service,
+      runner,
+      paths,
+      ...(options.webPort === undefined ? {} : { port: options.webPort }),
+    });
+    await web.start();
+    router.registerWeb({
+      approval: (request, signal) => web!.handleApproval(request, signal),
+      deliver: (chatKey, text) => web!.deliverToChat(chatKey, text),
+    });
+  }
+
+  const port: number | null = web === null ? null : web.port;
+  const readyLine = `dirness ${VERSION} ready port=${port === null ? "-" : port} telegram=${config.telegram.enabled ? "on" : "off"} web=${config.web.enabled ? "on" : "off"} skills=${runner.skills.list().length} extensions=${extensions.loaded.length} jobs=${countEnabledJobs(db)}`;
   out(readyLine);
 
   let stopped = false;
@@ -205,6 +227,7 @@ export async function startServe(options: StartServeOptions = {}): Promise<Serve
     stopped = true;
     scheduler.stop();
     if (telegram !== null) await telegram.stop();
+    web?.stop();
     await service.shutdown();
     logger.info("serve_stopped");
     closeDatabase(db);
@@ -219,6 +242,7 @@ export async function startServe(options: StartServeOptions = {}): Promise<Serve
     scheduler,
     extensions,
     telegram,
+    web,
     router,
     port,
     readyLine,
