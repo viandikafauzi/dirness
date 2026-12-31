@@ -2,7 +2,7 @@
 
 Dika's personal agent harness for a Raspberry Pi 4B. One process, eight core tools, self-writing skills and memory, scheduled work, a small extension API, and two gateways: Telegram and web. The name means "dika's harness".
 
-**Status:** spec only. No code yet. The next session starts at `docs/PLAN.md` Phase 0.
+**Status:** Phase 0 done — scaffold, config, secrets, doctor. Next session starts at `docs/PLAN.md` Phase 1.
 
 ## What dirness is
 
@@ -35,6 +35,8 @@ Contributor and agent rules are in `docs/SPEC.md` § 19.
 
 - `config.example.toml` — the full config shape with defaults.
 - `deploy/dirness.service` — systemd unit for the Pi.
+- `LICENSE` — MIT.
+- `THIRD_PARTY_NOTICES.md` — prior art and license notices.
 
 ## Runtime home
 
@@ -54,4 +56,4 @@ workspace/            # bash cwd, root of the file tools
 
 ## License
 
-Personal project. No license chosen.
+MIT. See `LICENSE` and `THIRD_PARTY_NOTICES.md`. Pi and Hermes Agent are MIT and attributed there; Nouride informed the design only (FSL-1.1-ALv2, no code used).

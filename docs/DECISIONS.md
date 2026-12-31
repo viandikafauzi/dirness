@@ -258,3 +258,81 @@ Ask Dika with options before adding any of these.
 **Why:** On a Pi 4B the SD card is the slowest part: random small writes and fsync latency hurt, while total bytes are tiny. Estimates from the schema (not yet measured on the Pi): a typical turn writes ~10-100 KB, 50 turns a day is ~5-15 MB/day, ~2-5 GB/year, far inside any card's rated write endurance; the risk is fsync stalls and cheap-card failure, not wear. WAL + `NORMAL` removes per-commit fsync and keeps the DB consistent (a power cut can drop the last few transactions). Batching per-turn metadata removes one write per tool read or provider call. Caching and snapshotting memory makes memory cost zero reads per model iteration after the turn snapshot. The tradeoff is explicit: `[storage] synchronous = "full"` gives per-commit durability for an fsync on every write. Recommended hardware: an A1/A2 or high-endurance card, or better a USB SSD holding `DIRNESS_HOME` (Pi 4 USB 3.0).
 
 **Rejected:** `synchronous = FULL` as default (slow on card); FTS over tool results (large, duplicated writes); storing tool output as SQLite BLOBs; per-read skill usage writes; automatic VACUUM; full integrity check at boot (reads the whole DB on every start).
+
+## D24 — MIT license and third-party attribution
+
+**Status:** Accepted. **By:** Dika.
+
+**Decision:** dirness is MIT licensed (`LICENSE`). `THIRD_PARTY_NOTICES.md` lists prior art with repository, commit, license, and what was taken. Pi (MIT, Earendil Inc.) and Hermes Agent (MIT, Nous Research) may be reused with attribution. Nouride is FSL-1.1-ALv2, not MIT: it stays a reference for ideas and measurements only, and no Nouride code is used.
+
+**Why:** Asked directly ("all is MIT iirc"). Pi and Hermes are MIT; Nouride is not, so the license boundary has to be explicit before any code is shared.
+
+**Rejected:** no license yet; copying from Nouride; treating Nouride as MIT.
+
+## D25 — Cron prompt jobs keep one session per job
+
+**Status:** Accepted. **By:** Dika.
+
+**Decision:** A prompt job runs in the session id `cron_<jobId>` (kind `chat`, source `cron`), created on its first run, bound as `cron:<jobId>`. Later runs append to that same session; normal compaction applies. Shell jobs create no session.
+
+**Why:** Chosen over a fresh session per run. The job's history and earlier results stay available across runs.
+
+**Rejected:** a fresh session per run (`cron_<jobId>_<ts>` ids).
+
+## D26 — Compaction summary rides the request system block; firstKeptEntryId is inclusive
+
+**Status:** Accepted. **By:** Dika.
+
+**Decision:** When a compaction is active, the request's system content is the frozen base prompt plus an appended summary block (not a message in the message list). Active history then starts at `firstKeptEntryId` and includes it and every later message entry. The stored base system prompt is unchanged; only request rendering appends the summary.
+
+**Why:** "system-side summary block" in SPEC § 10.2; inclusive because the field is named `firstKeptEntryId`.
+
+**Rejected:** summary as a leading user message; excluding the entry named firstKeptEntryId.
+
+## D27 — `schedule` create honors exact-payload grants
+
+**Status:** Accepted. **By:** Dika.
+
+**Decision:** `schedule` `create` goes through the approval gate; a stored grant for the same full job spec skips the prompt exactly as `bash` grants do. SPEC § 8.9's "always asks" means it is never stored without a decision — `allow_once` still asks next time, `always` does not.
+
+**Why:** Consistency with D18; "Always allow" has to mean always.
+
+**Rejected:** always prompting even after an exact grant.
+
+## D28 — Telegram is private chat only in v1
+
+**Status:** Accepted. **By:** Dika.
+
+**Decision:** Telegram handles private chats with users in `telegram.allow_users` only. The group-chat sentence in SPEC § 5.1 is removed; groups are deferred. The binding is `tg:<private_chat_id>`.
+
+**Why:** No config key for groups existed in the spec; group support is scope that can wait.
+
+**Rejected:** any group where the owner mentions the bot; a `telegram.allow_groups` list in v1.
+
+## D29 — v1 clarifications chosen during spec review
+
+**Status:** Accepted as proposed defaults. **By:** proposed default (reported in the Phase 0 summary; supersede with a new entry if any turns out wrong).
+
+**Decision:** Where the spec was ambiguous, v1 does this:
+
+- Usage rows survive session deletion: `usage.session_id` is plain text (no FK). Deleting a session removes its entries, FTS rows, bindings pointing at it, and its `tool-output` folder; usage rows stay.
+- Every provider call writes a usage row. Compaction calls use the turn id they run in; the combined review uses turn id `review` under the reviewed session; helper calls use the parent session and the shared turn id.
+- Reasoning/thinking deltas a provider sends are stored in the assistant message's `thinking` field and never sent back in a request in v1.
+- `message_search` indexes the text of every user and assistant message (chat, cron, helper), never tool results or context snapshots.
+- Skill-index delta notes are per session: after an index change, each session gets the consolidated note once on its next user entry, then it clears for that session.
+- A prompt cron job with no delivery chat auto-denies approval requests (error tool result) and logs it.
+- The web API includes `DELETE /api/sessions/:id`; deleting clears bindings pointing at the session.
+- Usage ranges: `day` = today, `week` = last 7 days, `month` = last 30 days, `all` = everything; day buckets follow `agent.timezone`.
+- `read` marks a path as read for the session even when its output was truncated; read-before-write accepts it.
+- The `context.tool_result_inline_chars` cap (20,000) is what spills any large tool result to a file. `bash`'s 64 KiB streaming threshold and `read`'s 64 KiB page cap only bound capture, not the model-visible result.
+- `skill_manage` `patch` requires `oldString` to occur exactly once; zero or several occurrences are refused.
+- `/compact` refuses while a turn is active in that session. `/new` affects messages received after it; queued messages keep the session resolved when they arrived. `/stop` only aborts the active turn when it belongs to this chat.
+- `dirness run --new` replaces the `cli:<id>` binding with a fresh session; `dirness chat` uses `cli:chat`.
+- For provider kinds other than `openai` and `anthropic`, remaining provider-table keys arrive as `options` (a nested `options` table is merged into it). Built-in kinds reject unknown keys.
+- Missing secrets for enabled gateways refuse `serve` at boot with exit 2; `dirness doctor` reports them as failures and exits 1; `dirness run` and `dirness chat` do not require gateway secrets.
+- Assistant tool calls whose arguments are not valid JSON become an error tool result paired with the call; the turn continues.
+- The review response is parsed defensively (first JSON object); at most 4 operations apply, extras and invalid ops are logged and skipped.
+- The memory/skill secret-value refusal checks resolved secret values of 8 or more characters.
+- `dirness doctor` creates nothing: missing directories are warnings and `dirness serve` creates them.
+- `/learn <text>` sends a turn with an adapted Hermes learn prompt (dirness tools: `read`, `skill_manage`) and marks the combined review due after the turn.
+- The Telegram update offset lives in `meta`, so a restart does not re-handle old updates.

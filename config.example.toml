@@ -8,7 +8,7 @@
 # then from ~/.dirness/secrets.toml.
 
 [agent]
-workspace = "~/.dirness/workspace"
+workspace = "~/.dirness/workspace"   # default: $DIRNESS_HOME/workspace
 timezone = ""                    # "" = the system timezone; else an IANA name, e.g. "Asia/Jakarta"
 provider = "openrouter"          # a [providers.<name>] key
 model = "your-provider/your-model"
@@ -16,6 +16,7 @@ context_window = 128000          # set to your model's window; dirness ships no 
 max_output_tokens = 4096
 max_tool_iterations = 50
 
+# Provider profiles below are examples; dirness has no built-in profiles.
 [providers.openrouter]
 kind = "openai"                  # openai | anthropic | a kind registered by an extension
 base_url = "https://openrouter.ai/api/v1"

@@ -60,7 +60,7 @@ When one of these matters, add a question and a `Dxx` entry before building it.
 
 - Long polling with `getUpdates` only. No webhook mode.
 - One bot. Token is a secret name in config. Only user IDs listed in `telegram.allow_users` are accepted. Every other message is dropped silently.
-- A session is bound to the Telegram chat id: `tg:<chat_id>`. A private chat with the owner is the normal case; groups work if the owner is an allowed user and the bot is mentioned or replied to in the configured chat.
+- A session is bound to the private chat id: `tg:<chat_id>`. Only private chats with an allowed user are handled in v1; groups are deferred (D28).
 - Replies are plain text (no Markdown parse mode). Long replies are split on newline boundaries into chunks under 4000 characters and sent in order.
 - While a turn runs for a chat, the bot sends `sendChatAction("typing")` every 4 seconds. The timer is cleared when the turn ends.
 - Partial streamed text is not edited into messages in v1. The user sees typing, then the final reply.
@@ -255,10 +255,10 @@ Memory writes apply immediately to files but become visible to the model only in
 ### 8.9 `schedule`
 
 - Actions:
-  - `{action: "create", name, cron, kind: "prompt"|"shell", payload, chat?}` — `cron` is a 5-field cron expression evaluated in `agent.timezone` (or the system zone). `chat` defaults to the current chat binding; for a CLI turn it defaults to `web:main` if configured, else the job is stored without a delivery chat and only runs. **Creation always asks for approval in the originating chat (or web prompt)** showing name, cron, kind, and payload in full. On approve, the job is stored with `enabled = 1`, `next_run_at` computed; the tool returns the job id. On deny, nothing is stored.
+  - `{action: "create", name, cron, kind: "prompt"|"shell", payload, chat?}` — `cron` is a 5-field cron expression evaluated in `agent.timezone` (or the system zone). `chat` defaults to the current chat binding; for a CLI turn it defaults to `web:main` if configured, else the job is stored without a delivery chat and only runs. **Creation asks for approval in the originating chat (or web prompt)** showing name, cron, kind, and payload in full, unless an exact-payload grant exists (D27). On approve, the job is stored with `enabled = 1`, `next_run_at` computed; the tool returns the job id. On deny, nothing is stored.
   - `{action: "list"}` — jobs with id, name, cron, kind, enabled, next run, last run and status.
   - `{action: "remove", id}` — delete a job; no approval.
-- Job execution (section 12.4): prompt jobs run as a normal agent turn in a dedicated session `cron:<jobId>` and post their final text to the job's chat. Shell jobs run `/bin/bash -lc payload` in the workspace with the bash allowlist environment and `[cron] shell_timeout_seconds` (default 60, max 300), and post the captured output (capped like `bash`) to the chat.
+- Job execution (section 12.4): prompt jobs run as a normal agent turn in their own session (`cron_<jobId>`, D25) and post their final text to the job's chat. Shell jobs run `/bin/bash -lc payload` in the workspace with the bash allowlist environment and `[cron] shell_timeout_seconds` (default 60, max 300), and post the captured output (capped like `bash`) to the chat.
 - Jobs store in SQLite. One timer exists only while at least one enabled job exists (section 15).
 
 ## 9. Skills and memory
@@ -284,7 +284,7 @@ Memory writes apply immediately to files but become visible to the model only in
   ```
 
 - Only name, description, and path ride the prompt. Bodies load on demand through `read`. Skill bodies are never inlined.
-- The tool list (core + extensions) and the system prompt are built once per process and frozen for sessions. When the skill index changes, a delta note is queued and rendered on the next user message as `[skills index changed: +name; ~name; -name]`. The system prompt is not rebuilt.
+- The tool list (core + extensions) and the system prompt are built once per process and frozen for sessions. When the skill index changes, a delta note is queued per session and rendered once on that session's next user message as `[skills index changed: +name; ~name; -name]` (D29). The system prompt is not rebuilt.
 
 ### 9.3 Skill usage metadata
 
@@ -334,7 +334,7 @@ Memory writes apply immediately to files but become visible to the model only in
 
 ### 10.1 System prompt
 
-Fixed for the life of the process (sessions built later read the same prompt), built from:
+- Fixed for the life of the process (sessions built later read the same prompt); a request with an active compaction appends a summary block (§ 10.2, D26). Built from:
 
 1. Identity: "You are dirness, Dika's personal agent running on a Raspberry Pi 4B." Tone: direct, concise, no filler. Answer in the user's language.
 2. Environment: Linux aarch64, workspace path, runtime home, platform-independent facts only.
@@ -366,7 +366,7 @@ Fixed for the life of the process (sessions built later read the same prompt), b
   ```
 
   Empty files are omitted. The rendered string is deterministic from stored data, so history is append-only and prefix-stable. Writes during a turn become visible in the next user entry.
-- Active history = latest `compaction` entry's summary (rendered as a system-side summary block) plus every message entry after `firstKeptEntryId`, in order.
+- Active history = latest `compaction` entry's summary (appended to the request's system block after the frozen base prompt, not a message; D26) plus every message entry from `firstKeptEntryId` onward, in order.
 - Tool schemas are identical every request; no per-turn toolset changes. Extensions load at boot; adding one requires restart.
 
 ### 10.3 Token estimate and budget
@@ -464,7 +464,7 @@ Tables (v1):
 - Write batching: transcript entries, their `message_search` rows, and approval rows commit immediately, because the next step depends on them. Per-turn metadata (`usage` rows and `skill_usage` bumps) is collected in memory and committed in one transaction when the turn ends. A crash can lose that turn's metadata, never a committed transcript entry.
 - Memory reads: `MEMORY.md` and `USER.md` are kept in process memory and re-read only when their file mtime changes. A turn snapshots them once into its user entry; later model calls in the same turn read the stored snapshot, not the files.
 - Bindings resolve `tg:<chat>`, `web:main`, `cli:<id>` to a session id. A binding with no session creates one on the next message. `/new` removes the binding; the session stays in the database until deleted.
-- Delete session (`dirness sessions delete <id>`, web Sessions view): removes the session row (cascade entries), its search rows, its `usage` rows? Usage rows keep a nullable session reference? Simpler: keep usage rows with the session id string; they are statistical. Tool-output folder removed.
+- Delete session (`dirness sessions delete <id>`, web Sessions view, `DELETE /api/sessions/:id`): removes the session row (cascade entries), its search rows, bindings pointing at it, and its tool-output folder; usage rows are kept with the session id string (D29).
 - `state` JSON files are gone. Everything listed in 12.1 is SQLite. Markdown files stay for skills (`skills/`) and memory (`memory/`); tool output stays on disk (`tool-output/`).
 
 ### 12.3 Retention
@@ -479,7 +479,7 @@ Tables (v1):
 - One `setTimeout`, never a fixed ticker. On start and after every job create/remove/fire, compute the soonest `next_run_at`; set the timer for `min(soonest - now, 60_000)` when a future job exists (the 60 s cap keeps a Pi with no RTC honest across wall-clock jumps); when no enabled job exists, no timer is set.
 - When the timer fires: for every enabled job with `next_run_at <= now`, run it (prompt jobs enqueue a turn; shell jobs spawn the command), set `last_run_at`, `last_status`, `next_run_at` from its cron expression after now, then re-arm the single timer.
 - Missed occurrences while the daemon was down are skipped, not replayed. The job's next run is computed from now.
-- Prompt job: create session kind `helper`? No: kind `chat`, source `cron`, bound as `cron:<jobId>`, id `cron_<jobId>`. Run a normal turn with payload as the user text. Approval requests during that turn post to the job's chat. Deliver the final text to the chat (Telegram chunks or web session view). A failed/aborted job records `last_status = "error"` and posts a short failure line to the chat.
+- Prompt job: reuse session id `cron_<jobId>` (kind `chat`, source `cron`), created on the first run and bound as `cron:<jobId>`; later runs append to it (D25). Run a normal turn with payload as the user text. Approval requests during that turn post to the job's chat. Deliver the final text to the chat (Telegram chunks or web session view). A failed/aborted job records `last_status = "error"` and posts a short failure line to the chat.
 - Shell job: spawn `/bin/bash -lc payload` in workspace with the bash allowlist environment, timeout `[cron] shell_timeout_seconds`, capture up to 512 KiB in `tool-output/cron/<jobId>/<runTs>.txt`. Post the output text (head/tail if long) to the chat; empty output posts nothing; non-zero exit posts the exit code and stderr excerpt. No interactive approval at run time: creating the job was approved once.
 
 ## 13. Approvals and security
