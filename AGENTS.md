@@ -29,12 +29,12 @@ Written to be executed, not browsed. Follow it literally; Dika reviews the diff.
 
 ```bash
 export PATH="$HOME/.bun/bin:$PATH"   # Bun 1.5.0, pinned in .bun-version
-bun run check                        # tsc --noEmit + bun test (48 tests at phase 2)
+bun run check                        # tsc --noEmit + bun test (74 tests at the CLI milestone)
 bun run build                        # bun build --compile --target=bun-linux-arm64 src/main.ts --outfile dist/dirness
 ./dist/dirness --version
 ```
 
-- Tests use real temp SQLite via `tests/harness.ts` (`makeHarness`, `bindCliSession`), the scripted
+- Tests use real temp SQLite via `tests/harness.ts` (`makeHarness`, `newRunner`, `bindCliSession`), the scripted
   `tests/fake-provider.ts`, and local `Bun.serve` fixtures for adapters. No live network in tests.
 - `bun test` has a 5 s default per-test timeout; pass a third argument (e.g. `15000`) for the bash
   timeout/process-group test.
@@ -47,11 +47,23 @@ bun run build                        # bun build --compile --target=bun-linux-ar
 - `src/types.ts` — shared message/session/tool shapes. `src/config/types.ts` — config shape + all
   defaults (`createDefaultConfig`); `config.example.toml` must load through the loader (tested).
 - `src/providers/` — wire adapters, registry, retry, errors, affinity; raw `fetch`, no SDKs.
-- `src/loop/` — `request.ts` (prompt + rendering), `stream.ts` (event consumption), `run-turn.ts`
-  (`TurnRunner`), `events.ts` (gateway events).
+- `src/cli/` — `run.ts` (`runOneShot`, approval prompt helpers), `chat.ts` (`runChat`, `cmdChat`,
+  shared line REPL), `doctor.ts`, `skills.ts`, `memory.ts`, `sessions.ts`, `grants.ts`,
+  `runtime.ts` (`secretValuesFor`, `reviewProviderFor`), `io.ts`.
+- `src/loop/` — `request.ts` (prompt + rendering + transcript text), `stream.ts` (event consumption),
+  `tokens.ts` (estimator, budget, per-session `TokenScale`), `compact.ts` (trim/summarize/drop,
+  `prepareRequest`), `run-turn.ts` (`TurnRunner`, `compactNow`, `reviewIfDue`), `events.ts`.
 - `src/tools/` — one file per tool, `run-tool.ts` pipeline, `approvals.ts`, `registry.ts`, `spill.ts`,
-  `validate.ts`; `createCoreTools` is the only core list.
-- `src/sessions/store.ts` — entries/bindings/projection; `src/sessions/usage.ts` — usage rows.
+  `validate.ts`; `createCoreTools` is the only core list (six tools built: read, write, edit, bash,
+  memory, skill_manage).
+- `src/skills/` — `store.ts` (scan/parse/validate/atomic writes + prompt block), `deltas.ts`
+  (per-session delta notes), `usage.ts` (batchable usage events), `review.ts` (combined post-turn
+  review: JSON parse + apply).
+- `src/memory/` — `files.ts` (`MemoryStore`, snapshot cache, caps, `renderMemoryContext`),
+  `search.ts` (FTS5 query, snippets, roles).
+- `src/gateways/commands.ts` — built-in slash commands shared by interfaces (`executeSlashCommand`,
+  `learnPrompt`).
+- `src/sessions/store.ts` — entries/bindings/projection/title/`listSessions`; `src/sessions/usage.ts` — usage rows.
 - Files around 400 lines; split on a seam. Core modules take plain values and return plain values;
   no hidden singletons except the config object, the logger, and the database handle.
 
@@ -86,7 +98,8 @@ bun run build                        # bun build --compile --target=bun-linux-ar
 - Bun sqlite: set pragmas with `db.exec("PRAGMA ...")`; read with `db.query("PRAGMA ...").get()`.
   `db.query("PRAGMA foreign_keys = ON").get()` is NOT a setter.
 - Append entry + its `message_search` row in one transaction before the next model call/tool.
-  Batch per-turn metadata (`usage`, later `skill_usage`) in one transaction at turn end.
+  Batch per-turn metadata (`usage` rows and `skill_usage` bumps) in one transaction at turn end;
+  the combined review writes its own `turn_id = "review"` usage row. Tool results are never indexed.
 - Large output spills to `tool-output/<sessionId>/<toolCallId>.txt` (head+tail marker in DB);
   never store blobs in SQLite. `context.tool_result_inline_chars` (20,000) is the spill boundary.
 - Delete session = entries (cascade) + FTS rows + bindings pointing at it + tool-output dir;
@@ -96,6 +109,15 @@ bun run build                        # bun build --compile --target=bun-linux-ar
 
 - One active turn. System prompt + tool schema list frozen per process; memory/skill deltas ride
   user entries, never rebuild the prompt. Timestamp line is rendered from stored `ts`, not stored.
+- User entries snapshot `MEMORY.md`/`USER.md` (mtime+size cached) and any pending skill delta note
+  into `context` before the turn starts; later calls in the turn read the stored snapshot, not disk.
+- Context budget: `estimate × per-session TokenScale` vs `context_window × max_context_ratio −
+  max_output_tokens`. Over budget → trim old tool results (request view only) → summarize older
+  entries into one `compaction` entry → on summary failure drop oldest messages for that request
+  only. Original rows are never changed. Budget uses the estimate, never a provider tokenizer.
+- Review counter increments once per assistant response that requests tools; it resets on any
+  review attempt and after a successful `skill_manage`. Interfaces call `reviewIfDue` after
+  delivering the reply (the CLI awaits it so a one-shot process does not lose the review).
 - Sequential tools. Every tool failure is a `toolResult` with `isError: true`.
 - `length` stop fails all calls without running them and increments the iteration counter.
 - `max_tool_iterations` stores error results for the pending calls, then makes one tools-off status
