@@ -1,7 +1,10 @@
+import { cmdChat } from "./cli/chat.ts";
 import { runDoctor } from "./cli/doctor.ts";
+import { cmdGrants } from "./cli/grants.ts";
 import type { CliIo } from "./cli/io.ts";
 import { cmdMemory } from "./cli/memory.ts";
 import { cmdRun } from "./cli/run.ts";
+import { cmdSessions } from "./cli/sessions.ts";
 import { cmdSkills } from "./cli/skills.ts";
 import { VERSION } from "./version.ts";
 
@@ -10,13 +13,13 @@ const USAGE = `dirness — Dika's personal agent harness
 usage: dirness <command> [options]
 
 commands:
-  serve                 run the always-on process (telegram + web + scheduler)
-  run "<prompt>"        run one turn on a local session
-  chat                  minimal line REPL over the same loop
-  doctor [--network]    check config, secrets, directories, database
+  serve                      run the always-on process (telegram + web + scheduler)
+  run "<prompt>"             run one turn on a local session
+  chat [--session <id>]      interactive REPL: turns and /commands
+  doctor [--network]         check config, secrets, directories, database
   skills list|show <name>
   memory show
-  sessions list|delete <id>
+  sessions list|delete <id>|rename <id> <title>
   grants list|revoke <key|all>
 
   --version, --help
@@ -52,15 +55,18 @@ export async function runCli(argv: string[], options: CliIo = {}): Promise<numbe
       return runDoctor({ env, network: rest.includes("--network"), out });
     case "run":
       return cmdRun(rest, { env, out, err });
+    case "chat":
+      return cmdChat(rest, { env, out, err, raw: options.raw, readLine: options.readLine });
     case "skills":
       return cmdSkills(rest, { env, out, err });
     case "memory":
       return cmdMemory(rest, { env, out, err });
-    case "serve":
-    case "chat":
     case "sessions":
+      return cmdSessions(rest, { env, out, err });
     case "grants":
-      err(`dirness ${command}: not implemented yet`);
+      return cmdGrants(rest, { env, out, err });
+    case "serve":
+      err("dirness serve: not implemented yet");
       return 1;
     default:
       err(`dirness: unknown command "${command}"`);

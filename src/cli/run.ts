@@ -9,7 +9,7 @@ import { createProviderForAgent } from "../providers/registry.ts";
 import type { Provider } from "../providers/types.ts";
 import { deleteBinding, resolveBinding } from "../sessions/store.ts";
 import { TurnRunner } from "../loop/run-turn.ts";
-import type { ApprovalAsk } from "../tools/approvals.ts";
+import type { ApprovalAsk, PendingApproval } from "../tools/approvals.ts";
 import type { ApprovalDecision } from "../types.ts";
 import type { CliIo } from "./io.ts";
 import { reviewProviderFor, secretValuesFor } from "./runtime.ts";
@@ -55,21 +55,28 @@ export function parseRunArgs(argv: string[]): { ok: true; value: ParsedRun } | {
   return { ok: true, value: { session, newSession, prompt } };
 }
 
-/** The CLI approval prompt: full command/args on stderr, one line from stdin. */
-export const cliAsk: ApprovalAsk = async (request): Promise<ApprovalDecision> => {
+/** The CLI approval prompt: full command/args, then [y] once [a] always [n] deny. */
+export function approvalPromptText(request: PendingApproval): string {
   const lines = ["", "[dirness] approval needed", `tool: ${request.tool}`];
   if (typeof request.args.command === "string") {
     lines.push(`command: ${request.args.command}`);
   } else {
     lines.push(`args: ${JSON.stringify(request.args)}`);
   }
-  const answer = await askLine(lines.join("\n") + "\nallow? [y] once  [a] always  [n] deny > ");
+  return lines.join("\n") + "\nallow? [y] once  [a] always  [n] deny > ";
+}
+
+export function parseApprovalAnswer(answer: string | null): ApprovalDecision {
   if (answer === null) return "deny";
   const choice = answer.trim().toLowerCase();
   if (choice === "y" || choice === "yes") return "allow_once";
   if (choice === "a" || choice === "always") return "always";
   return "deny";
-};
+}
+
+/** The CLI approval prompt: full command/args on stderr, one line from stdin. */
+export const cliAsk: ApprovalAsk = async (request): Promise<ApprovalDecision> =>
+  parseApprovalAnswer(await askLine(approvalPromptText(request)));
 
 export interface OneShotOptions {
   db: Db;

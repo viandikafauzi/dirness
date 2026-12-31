@@ -3,15 +3,18 @@
 Written for an agent operating dirness on the Pi. Run commands literally; where output matters it
 is stated. Repo root: `/home/pi/dirness`. Runtime home: `~/.dirness` (override `DIRNESS_HOME`).
 
-## What exists right now (phases 0–2)
+## What exists right now (phases 0–5 + CLI mode)
 
-- `dirness doctor`, `dirness run`, `dirness --version`, `dirness --help`
-- Config + secrets loading, SQLite (all v1 tables), sessions/entries/FTS, the turn loop,
-  `read` / `write` / `edit` / `bash` with approval gate + grants, OpenAI-compatible and Anthropic
+- CLI commands: `doctor`, `run`, `chat`, `skills list|show`, `memory show`,
+  `sessions list|delete|rename`, `grants list|revoke`, `--version`, `--help`.
+- Config + secrets loading, SQLite (all v1 tables), sessions/entries/FTS, the turn loop with
+  token budget, compaction and tool-output spill, core tools `read` / `write` / `edit` / `bash` /
+  `memory` / `skill_manage` with approval gate + grants, OpenAI-compatible and Anthropic
   streaming providers with pre-delta retry, per-call usage rows.
-- Not built yet: `serve`, `chat`, `skills`, `sessions`, `grants`, `memory`, `skill_manage`,
-  `delegate`, `schedule`, extensions, Telegram, web. Those commands exit 1 with "not implemented
-  yet". Do not document them as available.
+- Skills store (prompt index, delta notes, usage counters), `MEMORY.md`/`USER.md` snapshots,
+  FTS5 session search, and the combined post-turn review.
+- Not built yet: `serve`, `delegate`, `schedule`, extensions, Telegram, web, `doctor --network`.
+  `serve` exits 1 with "not implemented yet". Do not document those as available.
 
 ## 1. Prerequisites
 
@@ -27,10 +30,13 @@ export PATH="$HOME/.bun/bin:$PATH"
 
 ```bash
 cd /home/pi/dirness
-bun run check          # tsc --noEmit + bun test  -> "48 pass, 0 fail" at phase 2
-bun run build          # -> dist/dirness (bun-linux-arm64, ~138 MB)
+bun run check          # tsc --noEmit + bun test  -> "74 pass, 0 fail" at the CLI milestone
+bun run build          # -> dist/dirness (bun-linux-arm64, ~109 MB)
 ./dist/dirness --version
 ```
+
+On an x86 dev box the arm64 binary cannot execute; make a throwaway host build for smoke tests
+with `bun build --compile src/main.ts --outfile dist/dirness-host` (never shipped).
 
 `dist/` and `node_modules/` are gitignored. If `bun run build` was not run since a code change,
 run it before any manual test of `./dist/dirness`.
@@ -121,6 +127,57 @@ print(list(db.execute("select provider, model, input_tokens, output_tokens from 
 PY
 ```
 
+## 5b. Interactive chat (the CLI mode)
+
+```bash
+DIRNESS_HOME=~/.dirness ./dist/dirness chat               # binds cli:chat
+DIRNESS_HOME=~/.dirness ./dist/dirness chat --session work # binds cli:work
+```
+
+- Plain lines run turns. Streamed assistant text goes to stdout; the banner, `dirness> ` prompt,
+  `[tool] <name> <args preview>` lines, errors, and approval prompts go to stderr. One
+  `TurnRunner` lives for the whole chat (prompt/tools frozen, token scale, skills index).
+- Approvals: the prompt appears on stderr and reads one line from the same stdin: `y` (once),
+  `a` (always -> exact grant), anything else or EOF denies. A denied call is an error tool
+  result; the loop continues.
+- Slash commands (no model call, except `/learn`'s turn):
+  - `/new` - clear the binding; the next message starts a fresh session with a title from its first line.
+  - `/compact` - summarize older history now (same code as automatic compaction).
+  - `/stop` - abort the active turn when there is one (chat runs turns synchronously, so it
+    usually answers `no active turn`).
+  - `/status` - model, session id, title, turn state, queue length, skill count, enabled job count, version.
+  - `/skills` - list `- name: description` from the live index.
+  - `/learn <text>` - run one turn with the skill-writing prompt for `<text>`, then force the combined review.
+  - `/title [text]` - show the current title, or set it (max 120 chars).
+  - `/help` - list commands. `/exit` or `/quit` (or Ctrl+D) leaves the REPL.
+  - Any other `/name` prints `unknown command /name (try /help)` and makes no model call.
+- Titles: a session's title starts as the first non-empty line of its first user message
+  (trimmed, 80 chars) and can be replaced with `/title` or `sessions rename`.
+- Piped example (useful in scripts and tests):
+
+```bash
+printf 'hello\n/title Smoke test\n/status\n/exit\n' | DIRNESS_HOME=~/.dirness ./dist/dirness chat
+```
+
+Exit code is 0 on `/exit`/EOF; config or secrets errors print `dirness chat: ...` and exit 2.
+
+## 5c. Sessions, grants, skills, memory commands
+
+```bash
+./dist/dirness sessions list
+# id=s_... source=cli kind=chat entries=12 bytes=3456 last=2026-12-31 11:18 binding=cli:chat title="Smoke test"
+./dist/dirness sessions rename <id> "New title"
+./dist/dirness sessions delete <id>          # also removes its tool-output/<id> folder
+./dist/dirness grants list                   # key=... tool=bash payload="echo hi" created=...
+./dist/dirness grants revoke <key> | grants revoke all
+./dist/dirness skills list                   # - name: description (uses=N, patches=N[, last=...])
+./dist/dirness skills show <name>            # raw SKILL.md
+./dist/dirness memory show                   # both files with char counts vs caps
+```
+
+Unknown ids exit 1; usage errors exit 2. All of these ensure the home dirs and open the DB
+(like `run`); `doctor` stays the check that creates nothing.
+
 ## 6. Tests
 
 ```bash
@@ -169,23 +226,41 @@ model/prompt/provider.
 | `database schema version N is newer than this binary supports` | Checkout/binary is older than the DB. Use a binary from the newer commit, or a new `DIRNESS_HOME` (never boot on a broken DB). |
 | `secrets.toml: invalid secret name "..."` | Secret names must match `[A-Za-z0-9_.-]+` (no spaces, no quotes required inside the value). |
 | `dirness run: missing prompt` / `--session needs a value` | Argument usage; `dirness run "<prompt>"`, `--session <id>`, `--new`. |
-| `dirness serve: not implemented yet` | Expected until phases 9–10. Use `doctor` + `run` now. |
+| `dirness chat: unknown option --x` | `chat` takes only `--session <id>`; no positional arguments. |
+| `/status` shows `session: (none)` | The binding was cleared (`/new`) or no message has been sent yet. Send a line to create the session. |
+| `/compact` says `nothing to compact: nothing older to summarize` | Everything fits the keep window (`context.keep_recent_tokens`, clamped to 40% of the window) or the session has no entries. |
+| Repeated compaction or odd budget | Check `agent.context_window`, `agent.max_output_tokens`, `context.max_context_ratio`. The token scale is in-memory per session and resets to 1 on restart (`TokenScale`). |
+| `review_provider_fallback` in logs | `review.provider` names a missing or broken profile; the review used the agent's provider instead. |
+| `dirness serve: not implemented yet` | Expected until phases 9–10. Use `chat`, `run`, and the CLI commands now. |
 
 ## 9. Where things live (short map)
 
-- `src/main.ts` → CLI dispatch (`runCli(argv, {env, out, err})`; tests import this).
-- `src/cli/doctor.ts`, `src/cli/run.ts` (`parseRunArgs`, `runOneShot`, `cliAsk`).
+- `src/main.ts` → CLI dispatch (`runCli(argv, {env, out, err, raw, readLine})`; tests import this).
+- `src/cli/` → `run.ts` (`parseRunArgs`, `runOneShot`, approval prompt helpers), `chat.ts`
+  (`runChat`, `cmdChat`), `doctor.ts`, `skills.ts`, `memory.ts`, `sessions.ts`, `grants.ts`,
+  `runtime.ts` (`secretValuesFor`, `reviewProviderFor`), `io.ts`.
 - `src/config/` → `types.ts` (defaults), `load.ts` (strict validation), `secrets.ts`, `home.ts`, `toml.ts`.
 - `src/platform/` → fs, clock, log, timers, sqlite (+ `sqlite/migrations/001_init.sql`), spawn,
-  stdio, random, hash, text, runtime, `runtime.ts`.
-- `src/loop/` → `request.ts` (system prompt, rendering), `stream.ts` (event → message), `run-turn.ts`
-  (`TurnRunner`), `events.ts`.
+  stdio (`askLine`, `createLineReader`), random, hash, text, runtime.
+- `src/loop/` → `request.ts` (system prompt, rendering, transcript text), `stream.ts` (event →
+  message), `tokens.ts` (estimator, budget, `TokenScale`), `compact.ts` (`compactSession`,
+  `prepareRequest`, trim/drop helpers), `run-turn.ts` (`TurnRunner`, `reviewIfDue`), `events.ts`.
 - `src/providers/` → `types.ts`, `openai.ts`, `anthropic.ts`, `sse.ts`, `retry.ts`, `errors.ts`,
   `affinity.ts`, `registry.ts`.
-- `src/tools/` → `core.ts` (tool list), `read.ts`, `write.ts`, `edit.ts`, `bash.ts`, `run-tool.ts`,
-  `approvals.ts`, `validate.ts`, `registry.ts`, `spill.ts`, `paths.ts`, `read-tracker.ts`.
-- `src/sessions/` → `store.ts` (entries, bindings, projection, delete), `usage.ts`.
-- `tests/` → `harness.ts`, `fake-provider.ts`, per-module tests; `bench/bench.py` for measurement.
+- `src/tools/` → `core.ts` (tool list), `read.ts`, `write.ts`, `edit.ts`, `bash.ts`,
+  `memory.ts`, `skill-manage.ts`, `run-tool.ts`, `approvals.ts`, `validate.ts`, `registry.ts`,
+  `spill.ts`, `paths.ts`, `read-tracker.ts`.
+- `src/skills/` → `store.ts` (SKILL.md parse/validate/atomic writes, `renderSkillsBlock`),
+  `deltas.ts` (per-session delta notes), `usage.ts` (usage events + batched apply),
+  `review.ts` (combined post-turn review).
+- `src/memory/` → `files.ts` (`MemoryStore`, snapshot cache, `renderMemoryContext`), `search.ts`
+  (FTS5 query + snippet hits).
+- `src/gateways/commands.ts` → built-in slash commands shared by interfaces.
+- `src/sessions/` → `store.ts` (entries, bindings, projection, delete, `listSessions`,
+  `setSessionTitle`), `usage.ts`.
+- `tests/` → `harness.ts`, `fake-provider.ts`, per-module tests (`compact`, `skills`, `memory`,
+  `chat`, `loop`, `tools`, `sessions`, `sqlite`, `config`, `secrets`, `cli`, `run-cli`,
+  `provider-http`); `bench/bench.py` for measurement.
 
 Full rules for changing code are in `AGENTS.md`; the behavior contract is `docs/SPEC.md`; the build
 order is `docs/PLAN.md`.

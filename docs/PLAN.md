@@ -104,6 +104,23 @@ Acceptance check:
 - `/learn` marks review due even when the counter is below the threshold.
 - Commit: `feat(phase-5): memory tool, FTS5 search, combined review`.
 
+## CLI mode milestone (phases 0–5 complete)
+
+Scope:
+- `dirness chat [--session <id>]`: line REPL over one `TurnRunner` (`cli:chat` by default). Streams assistant text to stdout; banner, prompt, tool lines (`[tool] name {args}` preview), errors, and approval prompts on stderr; one shared stdin line reader for the REPL and approvals.
+- Shared built-in slash commands in `src/gateways/commands.ts`: `/new`, `/compact`, `/stop`, `/status`, `/skills`, `/learn <text>`, plus `/title [text]`, `/help`, and `/exit`/`/quit` in chat.
+- Sessions: `dirness sessions list` (id, source, kind, entries, bytes, last activity, binding, title), `sessions delete <id>` (also removes the tool-output folder), `sessions rename <id> <title>`. Titles start from the first user line and can be replaced.
+- `dirness grants list|revoke <key|all>`, `dirness memory show`.
+- `dirness run` awaits the combined review after printing so a one-shot process does not lose it.
+
+Acceptance check:
+- Chat: a plain line runs a turn and streams text; the session title is its first line; `/status` shows model, session, title, turn, queue, skills, jobs, version.
+- `/title` sets and shows the title; `/new` removes the binding and the next message starts a new titled session; `/help`, unknown commands, and `/stop` answer with no model call.
+- A bash tool call prompts for approval through the same line reader; `y` runs it, `a` stores a grant and the next identical call skips the prompt; `grants list` / `grants revoke` show and remove it.
+- `/skills` lists the live index; `/learn <text>` runs a turn with the learn prompt and forces the combined review below the threshold; `/compact` summarizes older history now.
+- `sessions list|delete|rename`, `grants list|revoke`, `memory show` behave as described; the arm64 binary builds and the CLI runs end-to-end against a local mock provider.
+- Commit: `feat(cli): chat repl, slash commands, session manager, titles`.
+
 ## Phase 6 — `delegate`
 
 Scope:

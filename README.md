@@ -2,7 +2,7 @@
 
 Dika's personal agent harness for a Raspberry Pi 4B. One process, eight core tools, self-writing skills and memory, scheduled work, a small extension API, and two gateways: Telegram and web. The name means "dika's harness".
 
-**Status:** Phase 2 done — real OpenAI-compatible and Anthropic providers, streaming, retry, usage rows. Next session starts at `docs/PLAN.md` Phase 3.
+**Status:** Phases 0–5 plus the CLI milestone done — context compaction, skills, memory + FTS5 search, combined review, and a working `dirness chat` REPL with slash commands, session manager, grants, and session titles. Next: Phase 6 (`delegate`), then scheduler, extensions, Telegram, web, Pi deployment.
 
 ## What dirness is
 
@@ -40,7 +40,7 @@ export it in every new shell.
 ```bash
 export PATH="$HOME/.bun/bin:$PATH"
 
-# check: typecheck + tests (48 pass at phase 2)
+# check: typecheck + tests (74 pass at the CLI milestone)
 bun run check
 
 # build the one arm64 binary and check it runs
@@ -58,15 +58,28 @@ DIRNESS_HOME=~/.dirness ./dist/dirness doctor
 # run one turn on cli:default (add --new or --session <id>)
 ./dist/dirness run --new "Reply with exactly: OK"
 
+# interactive CLI: turns and slash commands (/help, /status, /title, /new, /compact, /learn, /exit)
+./dist/dirness chat
+
+# sessions, grants, skills, memory
+./dist/dirness sessions list
+./dist/dirness grants list
+./dist/dirness skills list
+./dist/dirness memory show
+
 # benchmark a command: wall, RSS, tree RSS, CPU, disk delta
 python3 bench/bench.py --name dirness-cli --runs 5 --warmup 1 -- \
   ./dist/dirness run --new "Reply with exactly: OK"
 ```
 
-Current surface (phases 0–2): config + secrets, `doctor`, SQLite + sessions, the turn loop,
-`read`/`write`/`edit`/`bash` with approval gate, OpenAI-compatible and Anthropic streaming
-providers with retry, usage rows. Not built yet: `serve`, `chat`, `skills`, `memory`,
-`delegate`, `schedule`, extensions, Telegram, web — those commands exit 1 for now.
+Current surface (phases 0–5 + CLI mode): config + secrets, `doctor`, SQLite + sessions,
+the turn loop with token budget, compaction and tool-output spill, `read` / `write` /
+`edit` / `bash` / `memory` / `skill_manage` with approval gate and grants, OpenAI-compatible
+and Anthropic streaming providers with retry, the skills store with prompt index and delta
+notes, `MEMORY.md` / `USER.md` snapshots, FTS5 search, the combined post-turn review, and the
+CLI: `chat` (slash commands, session titles), `sessions list|delete|rename`,
+`grants list|revoke`, `skills list|show`, `memory show`. Not built yet: `serve`, `delegate`,
+`schedule`, extensions, Telegram, web, `doctor --network` — `serve` exits 1 for now.
 
 Minimum provider config for a real turn (opencode-go example; the key value goes in
 `secrets.toml` as `opencode_go` or `DIRNESS_SECRET_OPENCODE_GO`, never in `config.toml`):

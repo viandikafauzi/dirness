@@ -108,10 +108,11 @@ When one of these matters, add a question and a `Dxx` entry before building it.
 
 - `dirness serve` — run the always-on process: Telegram poller, web server, turn queue, scheduler.
 - `dirness run [--session <id>] [--new] "<prompt>"` — one turn on a local session (`cli:<id>`, default `cli:default`), print the final text to stdout; tool/approval prompts on stderr/stdin.
-- `dirness chat` — minimal line REPL over the same loop for development.
+- `dirness chat [--session <id>]` — minimal line REPL over the same loop for development (`cli:<id>`, default `cli:chat`). Plain lines run turns; assistant text streams to stdout; the banner, prompt, tool lines, errors, and approvals go to stderr. Built-in slash commands (`/new`, `/compact`, `/stop`, `/status`, `/skills`, `/learn`) plus `/title [text]` (show or set the bound session's title), `/help`, and `/exit` / `/quit`. An unknown `/name` prints an error and makes no model call.
 - `dirness doctor [--network]` — version, `process.arch`, Bun version, config validity, secret presence, directory checks, SQLite integrity and schema version, skill count, extension count, scheduled job count; with `--network` also validates provider reachability and the Telegram token.
 - `dirness skills list` / `dirness skills show <name>`.
-- `dirness sessions list` / `dirness sessions delete <id>`.
+- `dirness memory show` — print `MEMORY.md` and `USER.md` with char counts against their caps.
+- `dirness sessions list` / `dirness sessions delete <id>` / `dirness sessions rename <id> <title>` — the list shows id, source, kind, entry count, data bytes, last activity, binding, and title.
 - `dirness grants list` / `dirness grants revoke <key|all>`.
 
 ## 6. Turn lifecycle
@@ -466,6 +467,7 @@ Tables (v1):
 - Write batching: transcript entries, their `message_search` rows, and approval rows commit immediately, because the next step depends on them. Per-turn metadata (`usage` rows and `skill_usage` bumps) is collected in memory and committed in one transaction when the turn ends. A crash can lose that turn's metadata, never a committed transcript entry.
 - Memory reads: `MEMORY.md` and `USER.md` are kept in process memory and re-read only when their file mtime changes. A turn snapshots them once into its user entry; later model calls in the same turn read the stored snapshot, not the files.
 - Bindings resolve `tg:<chat>`, `web:main`, `cli:<id>` to a session id. A binding with no session creates one on the next message. `/new` removes the binding; the session stays in the database until deleted.
+- `title` is set from the first non-empty line of the first user message (trimmed, at most 80 chars) when it is empty. `/title <text>` and `dirness sessions rename <id> <title>` replace it; nothing rewrites it afterwards.
 - Delete session (`dirness sessions delete <id>`, web Sessions view, `DELETE /api/sessions/:id`): removes the session row (cascade entries), its search rows, bindings pointing at it, and its tool-output folder; usage rows are kept with the session id string (D29).
 - `state` JSON files are gone. Everything listed in 12.1 is SQLite. Markdown files stay for skills (`skills/`) and memory (`memory/`); tool output stays on disk (`tool-output/`).
 

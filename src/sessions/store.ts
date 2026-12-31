@@ -228,6 +228,70 @@ export function deleteBinding(db: Db, key: string): void {
   db.query("DELETE FROM bindings WHERE key = ?").run(key);
 }
 
+/** Set a session title (trimmed, max 120 chars). */
+export function setSessionTitle(db: Db, sessionId: string, title: string): void {
+  db.query("UPDATE sessions SET title = ? WHERE id = ?").run(title.trim().slice(0, 120), sessionId);
+}
+
+export interface SessionSummary {
+  id: string;
+  kind: SessionKind;
+  source: SessionSource;
+  title: string | null;
+  createdAt: number;
+  entryCount: number;
+  bytes: number;
+  lastActivity: number;
+  bindings: string[];
+}
+
+interface SessionSummaryRow {
+  id: string;
+  kind: string;
+  source: string;
+  title: string | null;
+  created_at: number;
+  entry_count: number;
+  bytes: number;
+  last_entry_ts: number;
+}
+
+/** Sessions for `dirness sessions list`: entry count, data bytes, last activity, bindings. */
+export function listSessions(db: Db): SessionSummary[] {
+  const rows = db
+    .query(
+      "SELECT s.id, s.kind, s.source, s.title, s.created_at, " +
+        "(SELECT count(*) FROM entries e WHERE e.session_id = s.id) AS entry_count, " +
+        "(SELECT COALESCE(sum(length(CAST(e.data AS BLOB))), 0) FROM entries e WHERE e.session_id = s.id) AS bytes, " +
+        "(SELECT COALESCE(max(e.ts), 0) FROM entries e WHERE e.session_id = s.id) AS last_entry_ts " +
+        "FROM sessions s",
+    )
+    .all() as SessionSummaryRow[];
+  const bindingRows = db.query("SELECT key, session_id FROM bindings").all() as Array<{
+    key: string;
+    session_id: string;
+  }>;
+  const bindingsBySession = new Map<string, string[]>();
+  for (const row of bindingRows) {
+    const list = bindingsBySession.get(row.session_id) ?? [];
+    list.push(row.key);
+    bindingsBySession.set(row.session_id, list);
+  }
+  return rows
+    .map((row) => ({
+      id: row.id,
+      kind: row.kind as SessionKind,
+      source: row.source as SessionSource,
+      title: row.title,
+      createdAt: row.created_at,
+      entryCount: row.entry_count,
+      bytes: row.bytes,
+      lastActivity: Math.max(row.last_entry_ts, row.created_at),
+      bindings: (bindingsBySession.get(row.id) ?? []).sort(),
+    }))
+    .sort((a, b) => b.lastActivity - a.lastActivity || (a.id < b.id ? -1 : 1));
+}
+
 export interface ResolveBindingDefaults {
   model?: string | null;
   provider?: string | null;
