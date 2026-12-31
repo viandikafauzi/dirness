@@ -3,19 +3,24 @@
 Written for an agent operating dirness on the Pi. Run commands literally; where output matters it
 is stated. Repo root: `/home/pi/dirness`. Runtime home: `~/.dirness` (override `DIRNESS_HOME`).
 
-## What exists right now (phases 0–6)
+## What exists right now (phases 0–7)
 
 - CLI commands: `doctor`, `run`, `chat`, `skills list|show`, `memory show`,
   `sessions list|delete|rename`, `grants list|revoke`, `--version`, `--help`.
 - Config + secrets loading, SQLite (all v1 tables), sessions/entries/FTS, the turn loop with
-  token budget, compaction and tool-output spill, core tools `read` / `write` / `edit` / `bash` /
-  `memory` / `skill_manage` / `delegate` with approval gate + grants, OpenAI-compatible and
-  Anthropic streaming providers with pre-delta retry, per-call usage rows.
+  token budget, compaction and tool-output spill, all eight core tools (`read` / `write` / `edit` /
+  `bash` / `memory` / `skill_manage` / `delegate` / `schedule`) with approval gate + grants,
+  OpenAI-compatible and Anthropic streaming providers with pre-delta retry, per-call usage rows.
 - Skills store (prompt index, delta notes, usage counters), `MEMORY.md`/`USER.md` snapshots,
   FTS5 session search, the combined post-turn review, and in-process helpers (`delegate`: up to
   two concurrent blank helpers with `read`/`write`/`edit`/`bash`, shared grants, `helper` approval
   labels, helper sessions and usage under the parent).
-- Not built yet: `serve`, `schedule`, extensions, Telegram, web, `doctor --network`.
+- Cron: `src/cron/expr.ts` (5-field cron + timezone next-run), `src/cron/store.ts` (job rows),
+  `src/tools/schedule.ts` (create/list/remove with approval + exact-spec grants),
+  `src/cron/scheduler.ts` (single timer capped at 60 s, missed runs skipped) and
+  `src/cron/jobs.ts` (prompt turns in `cron_<jobId>`, shell jobs captured to `tool-output/cron/`).
+  The scheduler starts in `serve` (phase 9).
+- Not built yet: `serve`, extensions, Telegram, web, `doctor --network`.
   `serve` exits 1 with "not implemented yet". Do not document those as available.
 
 ## 1. Prerequisites
@@ -32,7 +37,7 @@ export PATH="$HOME/.bun/bin:$PATH"
 
 ```bash
 cd /home/pi/dirness
-bun run check          # tsc --noEmit + bun test  -> "78 pass, 0 fail" at phase 6
+bun run check          # tsc --noEmit + bun test  -> "89 pass, 0 fail" at phase 7
 bun run build          # -> dist/dirness (bun-linux-arm64, ~109 MB)
 ./dist/dirness --version
 ```
@@ -251,8 +256,10 @@ model/prompt/provider.
 - `src/providers/` → `types.ts`, `openai.ts`, `anthropic.ts`, `sse.ts`, `retry.ts`, `errors.ts`,
   `affinity.ts`, `registry.ts`.
 - `src/tools/` → `core.ts` (tool list), `read.ts`, `write.ts`, `edit.ts`, `bash.ts`,
-  `memory.ts`, `skill-manage.ts`, `delegate.ts`, `run-tool.ts`, `approvals.ts`, `validate.ts`,
-  `registry.ts`, `spill.ts`, `paths.ts`, `read-tracker.ts`.
+  `memory.ts`, `skill-manage.ts`, `delegate.ts`, `schedule.ts`, `run-tool.ts`, `approvals.ts`,
+  `validate.ts`, `registry.ts`, `spill.ts`, `paths.ts`, `read-tracker.ts`.
+- `src/cron/` → `expr.ts` (5-field cron parse + timezone next-run), `store.ts` (job CRUD,
+  validation), `scheduler.ts` (single timer, fire due jobs), `jobs.ts` (prompt/shell runners).
 - `src/skills/` → `store.ts` (SKILL.md parse/validate/atomic writes, `renderSkillsBlock`),
   `deltas.ts` (per-session delta notes), `usage.ts` (usage events + batched apply),
   `review.ts` (combined post-turn review).

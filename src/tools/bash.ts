@@ -1,24 +1,11 @@
 import type { Config } from "../config/types.ts";
-import { homedir, joinPath, writeTextFileAtomic } from "../platform/fs.ts";
-import { runProcess } from "../platform/spawn.ts";
+import { joinPath, writeTextFileAtomic } from "../platform/fs.ts";
+import { bashAllowlistEnv, runProcess } from "../platform/spawn.ts";
 import { utf8ByteLength } from "../platform/text.ts";
 import type { Tool } from "../types.ts";
 import { safeFileName, spillSummary } from "./spill.ts";
 
 const BASH_SPILL_THRESHOLD_BYTES = 64 * 1024;
-
-function toolPath(): string {
-  const dirs = [
-    "/usr/local/sbin",
-    "/usr/local/bin",
-    "/usr/sbin",
-    "/usr/bin",
-    "/sbin",
-    "/bin",
-    joinPath(homedir(), ".local/bin"),
-  ];
-  return dirs.join(":");
-}
 
 export function createBashTool(config: Config): Tool {
   const bash = config.tools.bash;
@@ -45,11 +32,7 @@ export function createBashTool(config: Config): Tool {
       const args = rawArgs as { command: string; timeoutSeconds?: number };
       const requested = args.timeoutSeconds ?? bash.timeout_seconds;
       const timeoutSeconds = Math.min(requested, bash.max_timeout_seconds);
-      const env = {
-        PATH: toolPath(),
-        HOME: ctx.workspace,
-        LANG: process.env.LANG ?? "C.UTF-8",
-      };
+      const env = bashAllowlistEnv(ctx.workspace);
 
       const result = await runProcess({
         command: "/bin/bash",

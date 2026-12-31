@@ -134,7 +134,7 @@ describe("context budget and compaction", () => {
   });
 
   test("reported input tokens twice the estimate double the effective budget; restart resets the scale", async () => {
-    const configText = ["[agent]", "context_window = 4000", "max_output_tokens = 100", "[context]", "keep_recent_tokens = 100"].join(
+    const configText = ["[agent]", "context_window = 6000", "max_output_tokens = 100", "[context]", "keep_recent_tokens = 100"].join(
       "\n",
     );
     const longText = "x".repeat(6000);

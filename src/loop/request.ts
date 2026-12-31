@@ -18,6 +18,8 @@ export interface SystemPromptInput {
   memoryEnabled?: boolean;
   /** Adds the delegate tool rule line (phase 6). */
   delegateEnabled?: boolean;
+  /** Adds the schedule tool rule line (phase 7). */
+  scheduleEnabled?: boolean;
 }
 
 /** The short frozen system prompt for a delegate helper (SPEC 8.8). */
@@ -57,6 +59,11 @@ export function buildSystemPrompt(input: SystemPromptInput): string {
       ...(input.delegateEnabled === true
         ? [
             "- Use delegate for messy side work that would flood this conversation. Helpers share the workspace but not your conversation, and only have read, write, edit, and bash.",
+          ]
+        : []),
+      ...(input.scheduleEnabled === true
+        ? [
+            "- Use schedule for repeated work: create, list, or remove cron jobs. Creating a job asks for approval once, then it runs unattended and posts its output to the chat.",
           ]
         : []),
       "- Do not claim work you did not run; report command failures honestly.",

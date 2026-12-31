@@ -51,7 +51,7 @@ describe("runTurn loop", () => {
       expect(h.provider.requests).toHaveLength(3);
       const first = h.provider.requests[0] as (typeof h.provider.requests)[number];
       expect(first.system).toContain("You are dirness");
-      expect(first.tools.map((tool) => tool.name)).toEqual(["read", "write", "edit", "bash", "memory", "skill_manage", "delegate"]);
+      expect(first.tools.map((tool) => tool.name)).toEqual(["read", "write", "edit", "bash", "memory", "skill_manage", "delegate", "schedule"]);
       expect(first.sessionId).toBe(sessionId);
       // Tool schemas and system prompt are identical every request.
       expect(h.provider.requests[1]?.tools).toEqual(first.tools);

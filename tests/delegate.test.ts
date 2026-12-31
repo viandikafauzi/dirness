@@ -85,6 +85,7 @@ describe("delegate tool", () => {
         "memory",
         "skill_manage",
         "delegate",
+        "schedule",
       ]);
       const parentResult = toolResults(h.db, sessionId)[0];
       expect(parentResult?.isError).toBe(false);

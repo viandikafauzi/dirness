@@ -2,6 +2,25 @@
 // and byte-capped output capture. Used by the bash tool and cron shell jobs.
 
 import { spawn } from "node:child_process";
+import { homedir } from "./fs.ts";
+
+/** PATH allowlist plus HOME=workspace and LANG; never DIRNESS_* or secrets. */
+export function bashAllowlistEnv(workspace: string): Record<string, string> {
+  const dirs = [
+    "/usr/local/sbin",
+    "/usr/local/bin",
+    "/usr/sbin",
+    "/usr/bin",
+    "/sbin",
+    "/bin",
+    `${homedir()}/.local/bin`,
+  ];
+  return {
+    PATH: dirs.join(":"),
+    HOME: workspace,
+    LANG: process.env.LANG ?? "C.UTF-8",
+  };
+}
 
 export interface SpawnOptions {
   command: string;
@@ -16,7 +35,10 @@ export interface SpawnOptions {
 export interface SpawnResult {
   exitCode: number | null;
   exitSignal: string | null;
+  /** Combined stdout+stderr in arrival order, capped at maxOutputBytes. */
   output: string;
+  /** Stderr only, capped at maxOutputBytes. */
+  stderr: string;
   timedOut: boolean;
   aborted: boolean;
   capped: boolean;
@@ -38,6 +60,7 @@ export function runProcess(options: SpawnOptions): Promise<SpawnResult> {
         exitCode: null,
         exitSignal: null,
         output: "",
+        stderr: "",
         timedOut: false,
         aborted: false,
         capped: false,
@@ -47,6 +70,8 @@ export function runProcess(options: SpawnOptions): Promise<SpawnResult> {
     }
 
     const chunks: Buffer[] = [];
+    const stderrChunks: Buffer[] = [];
+    let stderrTotal = 0;
     let total = 0;
     let capped = false;
     const append = (chunk: Buffer): void => {
@@ -64,8 +89,18 @@ export function runProcess(options: SpawnOptions): Promise<SpawnResult> {
         total += chunk.length;
       }
     };
+    const appendStderr = (chunk: Buffer): void => {
+      if (stderrTotal >= options.maxOutputBytes) return;
+      const remaining = options.maxOutputBytes - stderrTotal;
+      const slice = chunk.length > remaining ? chunk.subarray(0, remaining) : chunk;
+      stderrChunks.push(slice);
+      stderrTotal += slice.length;
+    };
     child.stdout?.on("data", (chunk: Buffer) => append(chunk));
-    child.stderr?.on("data", (chunk: Buffer) => append(chunk));
+    child.stderr?.on("data", (chunk: Buffer) => {
+      append(chunk);
+      appendStderr(chunk);
+    });
 
     let timedOut = false;
     let aborted = false;
@@ -128,6 +163,7 @@ export function runProcess(options: SpawnOptions): Promise<SpawnResult> {
         exitCode: null,
         exitSignal: null,
         output: Buffer.concat(chunks).toString("utf8"),
+        stderr: Buffer.concat(stderrChunks).toString("utf8"),
         timedOut,
         aborted,
         capped,
@@ -140,6 +176,7 @@ export function runProcess(options: SpawnOptions): Promise<SpawnResult> {
         exitCode: code,
         exitSignal: signal,
         output: Buffer.concat(chunks).toString("utf8"),
+        stderr: Buffer.concat(stderrChunks).toString("utf8"),
         timedOut,
         aborted,
         capped,

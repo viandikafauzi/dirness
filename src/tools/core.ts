@@ -7,6 +7,7 @@ import { createDelegateTool, type DelegateRuntime } from "./delegate.ts";
 import { createEditTool } from "./edit.ts";
 import { createMemoryTool } from "./memory.ts";
 import { createReadTool } from "./read.ts";
+import { createScheduleTool, type ScheduleRuntime } from "./schedule.ts";
 import { createSkillManageTool, type SkillRuntime } from "./skill-manage.ts";
 import { createWriteTool } from "./write.ts";
 
@@ -24,6 +25,8 @@ export interface CoreToolDeps {
   memory?: MemoryToolRuntime;
   /** Present when the delegate tool is available (phase 6). */
   delegate?: DelegateRuntime;
+  /** Present when the schedule tool is available (phase 7). */
+  schedule?: ScheduleRuntime;
 }
 
 export function createCoreTools(config: Config, deps: CoreToolDeps = {}): Tool[] {
@@ -31,5 +34,6 @@ export function createCoreTools(config: Config, deps: CoreToolDeps = {}): Tool[]
   if (deps.memory !== undefined) tools.push(createMemoryTool(deps.memory));
   if (deps.skills !== undefined) tools.push(createSkillManageTool(deps.skills));
   if (deps.delegate !== undefined) tools.push(createDelegateTool(deps.delegate));
+  if (deps.schedule !== undefined) tools.push(createScheduleTool(deps.schedule));
   return tools;
 }

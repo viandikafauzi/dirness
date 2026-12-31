@@ -21,3 +21,21 @@ export function setOneShot(callback: () => void, ms: number): () => void {
   const timer = setTimeout(callback, ms);
   return () => clearTimeout(timer);
 }
+
+export type CancelTimer = () => void;
+
+/** One-shot timer with a cancel function (could fire later, never repeats). */
+export function scheduleTimer(callback: () => void, ms: number): CancelTimer {
+  const timer = setTimeout(callback, Math.max(0, ms));
+  return () => {
+    clearTimeout(timer);
+  };
+}
+
+/** Repeating timer with a stop function. */
+export function startInterval(callback: () => void, ms: number): CancelTimer {
+  const timer = setInterval(callback, Math.max(1, ms));
+  return () => {
+    clearInterval(timer);
+  };
+}

@@ -164,6 +164,7 @@ describe("cli chat", () => {
         "memory",
         "skill_manage",
         "delegate",
+        "schedule",
       ]);
       expect(firstRequest?.system).toContain("- demo-skill: Demo skill for chat tests.");
     } finally {

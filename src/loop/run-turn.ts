@@ -48,6 +48,8 @@ export interface TurnRunnerOptions {
   secretValues?: string[];
   /** Provider used when review.provider names another profile; defaults to `provider`. */
   reviewProvider?: Provider;
+  /** Called when schedule creates/removes a job (serve re-arms its scheduler). */
+  onJobsChanged?: () => void;
   clock?: () => number;
   newId?: (prefix?: string) => string;
 }
@@ -178,6 +180,14 @@ export class TurnRunner {
             maxConcurrent: options.config.delegate.max_concurrent,
             run: (tasks, ctx) => runHelpers(tasks, ctx, helperDeps()),
           },
+          schedule: {
+            db: options.db,
+            config: options.config,
+            timezone: options.config.agent.timezone,
+            clock: this.clock,
+            newId: this.makeId,
+            ...(options.onJobsChanged === undefined ? {} : { onJobsChanged: options.onJobsChanged }),
+          },
         }),
     );
     this.approvals = new ApprovalGate({
@@ -201,6 +211,7 @@ export class TurnRunner {
       skillsBlock: skillsEnabled ? renderSkillsBlock(this.skills.list()) : undefined,
       memoryEnabled: true,
       delegateEnabled: true,
+      scheduleEnabled: true,
     });
   }
 
