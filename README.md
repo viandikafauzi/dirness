@@ -1,6 +1,12 @@
+# What is this
+
+This is my approach to learn harness engineering, it took very opiniated build and very targeted to match my own workflow. Expect a full-slop here, but I'll try to make it happen anyway.
+
+Every line below this is pure AI slop and not my own writing. Have fun!
+
 # dirness
 
-A personal AI agent for a Raspberry Pi 4B. One compiled binary, one SQLite file, and two ways to talk to it: a Telegram bot and a local web app.
+A personal AI agent for a Raspberry Pi 4B. One compiled binary, one SQLite file, and three ways to talk to it: the local TUI (`dirness`), a Telegram bot, and a local web app.
 
 The agent runs an OpenAI-compatible or Anthropic-compatible model with eight tools, session history with full-text search, markdown memory, skills it writes itself, in-process helpers, and scheduled work. Extensions are TypeScript modules loaded into the same process.
 
@@ -12,12 +18,13 @@ On a Raspberry Pi 4B with 64-bit Raspberry Pi OS:
 curl -fsSL https://raw.githubusercontent.com/viandikafauzi/dirness/main/install.sh | sh
 ```
 
-The installer downloads the latest arm64 release, verifies its SHA-256, installs `~/.local/bin/dirness`, and creates `~/.dirness/config.toml` and `~/.dirness/secrets.toml` (mode 0600). Existing config, secrets, and data are never overwritten. Rerun the same command to upgrade.
+The installer downloads the latest arm64 release, verifies its SHA-256, installs `~/.local/bin/dirness`, and creates `~/.dirness/config.toml` and `~/.dirness/secrets.toml` (mode 0600). Existing config, secrets, and data are never overwritten. Rerun the same command to upgrade, or use `dirness update` once installed; `dirness uninstall` removes the binary and runtime home.
 
-Then edit `~/.dirness/config.toml` to choose your provider and model, and put the secret values in `~/.dirness/secrets.toml`. Check the install and run a turn:
+Then edit `~/.dirness/config.toml` to choose your provider and model (or let `dirness serve` prompt for missing keys/secrets). Check the install and run a turn:
 
 ```bash
 dirness doctor --network
+dirness                     # local TUI chat
 dirness run --new "Reply with exactly: OK"
 ```
 
@@ -25,7 +32,7 @@ The full walkthrough, including Telegram, the web app, and the systemd unit, is 
 
 ## What it does
 
-- Chat through a Telegram bot or the built-in web app, with approval buttons for tool calls.
+- Chat in the local TUI (`dirness`), through a Telegram bot, or in the built-in web app, with approvals for tool calls. `--yolo` skips approvals, and "Always allow" grants a tool for the current workspace directory.
 - Eight tools: `read`, `write`, `edit`, `bash`, `memory`, `skill_manage`, `delegate`, and `schedule`.
 - Memory in two markdown files, `MEMORY.md` and `USER.md`, injected into every request, plus FTS5 search over past sessions.
 - Skills stored as markdown files in `~/.dirness/skills/`, written and updated by the agent after long turns.

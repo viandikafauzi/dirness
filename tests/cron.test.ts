@@ -220,6 +220,20 @@ describe("cron store and schedule tool", () => {
       expect(listCronJobs(h.db)).toHaveLength(1);
       expect(jobsChanged).toBe(3);
       expect(results.some((result) => result.content === `removed job ${job.id}`)).toBe(true);
+
+      // Always allow is directory-scoped: a different spec in the same dir needs no prompt.
+      h.provider
+        .enqueueToolCalls([
+          {
+            name: "schedule",
+            arguments: { action: "create", name: "weekly", cron: "0 10 * * 1", kind: "shell", payload: "echo week", chat: "tg:42" },
+          },
+        ])
+        .enqueueText("after weekly");
+      const weekly = await runner.run({ sessionId, text: "create weekly", signal, chatKey: "cli:default" });
+      expect(weekly.text).toBe("after weekly");
+      expect(asked).toHaveLength(2);
+      expect(listCronJobs(h.db)).toHaveLength(2);
     } finally {
       await h.cleanup();
     }

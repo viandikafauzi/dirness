@@ -4,7 +4,7 @@ import * as path from "node:path";
 import type { TurnEvent } from "../src/loop/events.ts";
 import { loadEntries } from "../src/sessions/store.ts";
 import type { AssistantMessage, StoredMessage, ToolResultMessage } from "../src/types.ts";
-import { bindCliSession, makeHarness, type TestHarness } from "./harness.ts";
+import { bindCliSession, makeHarness, newRunner, type TestHarness } from "./harness.ts";
 
 function toolResults(h: TestHarness, sessionId: string): ToolResultMessage[] {
   return loadEntries(h.db, sessionId)
@@ -195,6 +195,32 @@ describe("runTurn loop", () => {
         cache_read_tokens: 0,
         cache_write_tokens: 0,
       });
+    } finally {
+      await h.cleanup();
+    }
+  });
+
+  test("a turn reports generation time and scaled context usage", async () => {
+    const h = await makeHarness({ configText: '[agent]\nprovider = "testp"\nmodel = "m1"\n' });
+    try {
+      let tick = 0;
+      const runner = newRunner(h, {
+        clock: () => {
+          tick += 500;
+          return tick;
+        },
+      });
+      const sessionId = bindCliSession(h);
+      h.provider.enqueueText("first", { usage: { inputTokens: 40, outputTokens: 10 } });
+      const first = await runner.run({ sessionId, text: "one", signal: new AbortController().signal });
+      expect(first.generationMs).toBe(500);
+      expect(first.context?.contextWindow).toBe(128000);
+      expect(first.context?.budgetTokens).toBe(98304);
+      expect(first.context?.usedTokens ?? 0).toBeGreaterThan(0);
+
+      h.provider.enqueueText("second", { usage: { inputTokens: 50, outputTokens: 15 } });
+      const second = await runner.run({ sessionId, text: "two", signal: new AbortController().signal });
+      expect(second.context?.usedTokens ?? 0).toBeGreaterThan(first.context?.usedTokens ?? 0);
     } finally {
       await h.cleanup();
     }

@@ -1,5 +1,6 @@
-import { joinPath, readTextFileSync, statSyncOrNull } from "../platform/fs.ts";
+import { joinPath, readTextFileSync, statSyncOrNull, writeTextFileAtomic } from "../platform/fs.ts";
 import { parseToml, TomlParseError } from "./toml.ts";
+import { patchTomlRaw } from "./toml-edit.ts";
 
 export class SecretsError extends Error {
   constructor(message: string) {
@@ -97,4 +98,27 @@ export function loadSecrets(home: string, env: NodeJS.ProcessEnv = process.env):
   }
 
   return { store: new SecretStore(values, env), file, exists: true };
+}
+
+/**
+ * Write one secret into `secrets.toml` (creating the file at mode 0600 when
+ * missing) while keeping every other line. Used by the interactive setup;
+ * runtime code only reads secrets.
+ */
+export async function writeSecretValue(file: string, name: string, value: string): Promise<void> {
+  if (!SECRET_NAME.test(name)) throw new SecretsError(`${file}: invalid secret name "${name}"`);
+  if (value === "") throw new SecretsError(`${file}: "${name}" must not be empty`);
+  const stat = statSyncOrNull(file);
+  if (stat !== null) {
+    if (!stat.isFile()) throw new SecretsError(`${file}: not a regular file`);
+    const mode = stat.mode & 0o777;
+    if ((mode & 0o077) !== 0) {
+      throw new SecretsError(
+        `${file}: must be mode 0600 (found ${mode.toString(8).padStart(4, "0")}): run chmod 600 ${file}`,
+      );
+    }
+  }
+  const existing = readTextFileSync(file) ?? "";
+  const updated = patchTomlRaw(existing, "", name, JSON.stringify(value));
+  await writeTextFileAtomic(file, updated, 0o600);
 }

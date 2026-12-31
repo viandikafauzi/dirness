@@ -6,6 +6,8 @@ import { createLogger, type Logger } from "../platform/log.ts";
 import { askLine } from "../platform/stdio.ts";
 import { closeDatabase, openDatabase, type Db } from "../platform/sqlite.ts";
 import { createProviderForAgent } from "../providers/registry.ts";
+import { listAgentModels } from "../providers/network.ts";
+import { ModelLimitsError, resolveListedModelLimits, type ModelLimits } from "../providers/model-limits.ts";
 import type { Provider } from "../providers/types.ts";
 import { deleteBinding, resolveBinding } from "../sessions/store.ts";
 import { loadExtensions, type ExtensionHost } from "../extensions/loader.ts";
@@ -18,17 +20,23 @@ import { reviewProviderFor, secretValuesFor } from "./runtime.ts";
 export interface ParsedRun {
   session: string;
   newSession: boolean;
+  yolo?: boolean;
   prompt: string;
 }
 
 export function parseRunArgs(argv: string[]): { ok: true; value: ParsedRun } | { ok: false; error: string } {
   let session = "default";
   let newSession = false;
+  let yolo = false;
   const positional: string[] = [];
   for (let i = 0; i < argv.length; i += 1) {
     const arg = argv[i] as string;
     if (arg === "--new") {
       newSession = true;
+      continue;
+    }
+    if (arg === "--yolo") {
+      yolo = true;
       continue;
     }
     if (arg === "--session") {
@@ -53,7 +61,8 @@ export function parseRunArgs(argv: string[]): { ok: true; value: ParsedRun } | {
   }
   const prompt = positional.join(" ").trim();
   if (prompt === "") return { ok: false, error: "missing prompt" };
-  return { ok: true, value: { session, newSession, prompt } };
+  const value: ParsedRun = { session, newSession, ...(yolo ? { yolo: true } : {}), prompt };
+  return { ok: true, value };
 }
 
 /** The CLI approval prompt: full command/args, then [y] once [a] always [n] deny. */
@@ -63,12 +72,15 @@ export function approvalPromptText(request: PendingApproval): string {
   if (request.queued !== undefined && request.queued > 0) {
     lines.push(`queued: ${request.queued}`);
   }
+  if (request.scope !== undefined && request.scope !== "") {
+    lines.push(`dir: ${request.scope}`);
+  }
   if (typeof request.args.command === "string") {
     lines.push(`command: ${request.args.command}`);
   } else {
     lines.push(`args: ${JSON.stringify(request.args)}`);
   }
-  return lines.join("\n") + "\nallow? [y] once  [a] always  [n] deny > ";
+  return lines.join("\n") + "\nallow? [y] once  [a] always (this dir)  [n] deny > ";
 }
 
 export function parseApprovalAnswer(answer: string | null): ApprovalDecision {
@@ -90,8 +102,12 @@ export interface OneShotOptions {
   logger: Logger;
   provider: Provider;
   ask: ApprovalAsk;
+  /** Provider-reported limits for the active model. */
+  modelLimits: ModelLimits;
   session: string;
   newSession: boolean;
+  /** Skip every approval prompt for this run. */
+  yolo?: boolean;
   prompt: string;
   out: (line: string) => void;
   err: (line: string) => void;
@@ -128,9 +144,11 @@ export async function runOneShot(options: OneShotOptions): Promise<number> {
     logger: options.logger,
     provider: options.provider,
     ask: options.ask,
+    modelLimits: options.modelLimits,
     secretValues: options.secretValues,
     reviewProvider: options.reviewProvider,
     extensions,
+    ...(options.yolo === true ? { yolo: true } : {}),
   });
   const result = await runner.run({
     sessionId: session.id,
@@ -174,6 +192,11 @@ export async function cmdRun(argv: string[], io: CliIo = {}): Promise<number> {
       const provider = createProviderForAgent(loaded.config, store);
       const logger = createLogger({ level: loaded.config.log.level });
       const reviewProvider = reviewProviderFor(loaded.config, store, provider, logger);
+      const modelLimits = resolveListedModelLimits(
+        loaded.config.agent.provider,
+        loaded.config.agent.model,
+        await listAgentModels(loaded.config, store),
+      );
       return await runOneShot({
         db,
         config: loaded.config,
@@ -181,8 +204,10 @@ export async function cmdRun(argv: string[], io: CliIo = {}): Promise<number> {
         logger,
         provider,
         ask: cliAsk,
+        modelLimits,
         session: parsed.value.session,
         newSession: parsed.value.newSession,
+        yolo: parsed.value.yolo,
         prompt: parsed.value.prompt,
         out,
         err,
@@ -193,7 +218,7 @@ export async function cmdRun(argv: string[], io: CliIo = {}): Promise<number> {
       closeDatabase(db);
     }
   } catch (error) {
-    if (error instanceof ConfigError || error instanceof SecretsError) {
+    if (error instanceof ConfigError || error instanceof SecretsError || error instanceof ModelLimitsError) {
       err(`dirness run: ${error.message}`);
       return 2;
     }

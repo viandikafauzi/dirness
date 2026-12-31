@@ -1,9 +1,49 @@
 import { describe, expect, test } from "bun:test";
 import { mkdir } from "node:fs/promises";
 import * as path from "node:path";
+import { parseServeArgs, isSystemdService } from "../src/cli/serve.ts";
 import { runCli } from "../src/main.ts";
 import { openDatabase } from "../src/platform/sqlite.ts";
 import { makeTempDir, writeConfig, writeFileAt } from "./helpers.ts";
+
+describe("serve args", () => {
+  test("help lists update and uninstall; unknown subcommand options exit 2", async () => {
+    const help: string[] = [];
+    expect(await runCli(["--help"], { out: (line) => help.push(line) })).toBe(0);
+    expect(help.join("\n")).toContain("update [--version <tag>]");
+    expect(help.join("\n")).toContain("uninstall [--yes] [--keep-data]");
+
+    const updateErr: string[] = [];
+    expect(await runCli(["update", "--bogus"], { out: () => undefined, err: (line) => updateErr.push(line) })).toBe(2);
+    expect(updateErr.join("\n")).toContain("unknown option --bogus");
+
+    const uninstallErr: string[] = [];
+    expect(
+      await runCli(["uninstall", "--bogus"], { out: () => undefined, err: (line) => uninstallErr.push(line) }),
+    ).toBe(2);
+    expect(uninstallErr.join("\n")).toContain("unknown option --bogus");
+  });
+
+  test("parses --yolo and --setup and rejects unknown options", () => {
+    expect(isSystemdService({})).toBe(false);
+    expect(isSystemdService({ INVOCATION_ID: "abc" })).toBe(true);
+    expect(isSystemdService({ JOURNAL_STREAM: "8:1234" })).toBe(true);
+    expect(parseServeArgs([])).toEqual({ ok: true, value: { yolo: false, setup: false } });
+    expect(parseServeArgs(["--yolo", "--setup"])).toEqual({ ok: true, value: { yolo: true, setup: true } });
+    expect(parseServeArgs(["--bogus"]).ok).toBe(false);
+    expect(parseServeArgs(["extra"]).ok).toBe(false);
+  });
+
+  test("--setup without a TTY exits 2", async () => {
+    const errors: string[] = [];
+    const code = await runCli(["serve", "--setup"], {
+      out: () => undefined,
+      err: (line) => errors.push(line),
+    });
+    expect(code).toBe(2);
+    expect(errors.join("\n")).toContain("--setup needs an interactive terminal");
+  });
+});
 
 describe("runCli", () => {
   test("--version prints the version", async () => {

@@ -2,6 +2,7 @@ import { describe, expect, test } from "bun:test";
 import { readFile } from "node:fs/promises";
 import * as path from "node:path";
 import { runChat, parseChatArgs, type ChatOptions } from "../src/cli/chat.ts";
+import { loadConfig } from "../src/config/load.ts";
 import { runCli } from "../src/main.ts";
 import {
   appendMessage,
@@ -37,6 +38,7 @@ async function chat(h: TestHarness, lines: string[]): Promise<ChatRun> {
     logger: h.logger,
     provider: h.provider,
     ask: async () => "allow_once",
+    modelLimits: h.modelLimits,
     readLine: async (prompt) => {
       prompts.push(prompt);
       return queue.shift() ?? null;
@@ -50,13 +52,144 @@ async function chat(h: TestHarness, lines: string[]): Promise<ChatRun> {
 }
 
 describe("cli chat", () => {
-  test("parseChatArgs handles the --session flag and rejects junk", () => {
+  test("parseChatArgs handles the --session and --yolo flags and rejects junk", () => {
     expect(parseChatArgs([])).toEqual({ ok: true, value: { session: "chat" } });
     expect(parseChatArgs(["--session", "work"])).toEqual({ ok: true, value: { session: "work" } });
     expect(parseChatArgs(["--session=dev"])).toEqual({ ok: true, value: { session: "dev" } });
+    expect(parseChatArgs(["--yolo"])).toEqual({ ok: true, value: { session: "chat", yolo: true } });
+    expect(parseChatArgs(["--session", "work", "--yolo"])).toEqual({ ok: true, value: { session: "work", yolo: true } });
     expect(parseChatArgs(["--session"]).ok).toBe(false);
     expect(parseChatArgs(["--bogus"]).ok).toBe(false);
     expect(parseChatArgs(["extra"]).ok).toBe(false);
+  });
+
+  test("bare `dirness` and `dirness --yolo` enter chat; unknown options exit 2", async () => {
+    const h = await makeHarness({
+      configText: [
+        "[agent]",
+        'provider = "p"',
+        'model = "m"',
+        "[providers.p]",
+        'kind = "openai"',
+        'base_url = "http://127.0.0.1:9/v1"',
+        'api_key = ""',
+      ].join("\n"),
+    });
+    try {
+      for (const argv of [[], ["--yolo"]]) {
+        const err: string[] = [];
+        const lines = ["/exit"];
+        const code = await runCli(argv, {
+          env: { DIRNESS_HOME: h.home },
+          out: () => undefined,
+          err: (line) => err.push(line),
+          raw: () => undefined,
+          readLine: async () => lines.shift() ?? null,
+        });
+        expect(code).toBe(0);
+        expect(err[0]).toContain("dirness chat · session cli:chat");
+      }
+      const bad: string[] = [];
+      const code = await runCli(["--bogus"], {
+        env: { DIRNESS_HOME: h.home },
+        out: () => undefined,
+        err: (line) => bad.push(line),
+        raw: () => undefined,
+      });
+      expect(code).toBe(2);
+      expect(bad.join("\n")).toContain("unknown option --bogus");
+    } finally {
+      await h.cleanup();
+    }
+  });
+
+  test("/config changes model and thinking live, saves config.toml, and applies to the next turn", async () => {
+    const h = await makeHarness();
+    try {
+      const run = await chat(h, [
+        "/config model next-model",
+        "/config thinking high",
+        "/config context_window 1000000",
+        "/config",
+        "/exit",
+      ]);
+      expect(run.code).toBe(0);
+      const text = run.out.join("\n");
+      expect(text).toContain("agent.model = next-model (saved)");
+      expect(text).toContain("agent.thinking = high (saved)");
+      expect(text).toContain('unknown setting "context_window" (try /config)');
+      expect(text).toContain("agent.model = next-model");
+      expect(text).toContain("agent.thinking = high");
+      expect(text).not.toContain("agent.context_window");
+      expect(text).not.toContain("agent.max_output_tokens");
+      const loaded = loadConfig({ home: h.home }).config;
+      expect(loaded.agent.model).toBe("next-model");
+      expect(loaded.agent.thinking).toBe("high");
+
+      h.provider.enqueueText("configured");
+      const second = await chat(h, ["hello", "/exit"]);
+      expect(second.raw).toBe("configured\n");
+      expect(h.provider.requests.at(-1)?.model).toBe("next-model");
+      expect(h.provider.requests.at(-1)?.thinking).toBe("high");
+    } finally {
+      await h.cleanup();
+    }
+  });
+
+  test("slash aliases: /model, /thinking and /reasoning change the same settings; /restart is serve-only", async () => {
+    const h = await makeHarness();
+    try {
+      const run = await chat(h, [
+        "/model",
+        "/thinking",
+        "/reasoning",
+        "/model alias-model",
+        "/thinking low",
+        "/reasoning high",
+        "/thinking max",
+        "/restart",
+        "/exit",
+      ]);
+      expect(run.code).toBe(0);
+      const text = run.out.join("\n");
+      expect(text).toContain("agent.model = your-provider/your-model");
+      expect(text).toContain("agent.thinking = off");
+      expect(text).toContain("agent.model = alias-model (saved)");
+      expect(text).toContain("agent.thinking = low (saved)");
+      expect(text).toContain("agent.thinking = high (saved)");
+      expect(text).toContain("thinking must be one of: off, low, medium, high");
+      expect(text).toContain("restart is only available in dirness serve");
+      const loaded = loadConfig({ home: h.home }).config;
+      expect(loaded.agent.model).toBe("alias-model");
+      expect(loaded.agent.thinking).toBe("high");
+    } finally {
+      await h.cleanup();
+    }
+  });
+
+  test("slash /yolo toggles approval bypass live, off by default, and /help lists it", async () => {
+    const h = await makeHarness();
+    try {
+      expect(h.runner.yoloEnabled()).toBe(false);
+      const run = await chat(h, [
+        "/yolo",
+        "/yolo",
+        "/yolo on",
+        "/yolo off",
+        "/yolo maybe",
+        "/help",
+        "/exit",
+      ]);
+      expect(run.code).toBe(0);
+      const text = run.out.join("\n");
+      expect(text).toContain("yolo on");
+      expect(text).toContain("yolo off");
+      expect(text).toContain("usage: /yolo [on|off]");
+      expect(text).toContain("/yolo [on|off]");
+      expect(h.runner.yoloEnabled()).toBe(false);
+    } finally {
+      await h.cleanup();
+    }
   });
 
   test("a plain line runs a turn, streams text, and the session title is set from the first line", async () => {
@@ -117,6 +250,12 @@ describe("cli chat", () => {
       expect(secondOut).toContain("session: (none)");
       expect(secondOut).toContain("/learn <text>");
       expect(secondOut).toContain("/title [text]");
+      expect(secondOut).toContain("/model [name]");
+      expect(secondOut).toContain("/thinking [level]");
+      expect(secondOut).toContain("/reasoning [level]");
+      expect(secondOut).toContain("/restart");
+      expect(secondOut).toContain("/exit");
+      expect(secondOut).toContain("/quit");
       expect(secondOut).toContain("unknown command /bogus (try /help)");
       expect(secondOut).toContain("no active turn");
 
@@ -210,14 +349,8 @@ describe("cli chat", () => {
   });
 
   test("/compact summarizes the bound session's older history now", async () => {
-    const configText = [
-      "[agent]",
-      "context_window = 6000",
-      "max_output_tokens = 200",
-      "[context]",
-      "keep_recent_tokens = 100",
-    ].join("\n");
-    const h = await makeHarness({ configText });
+    const configText = ["[context]", "keep_recent_tokens = 100"].join("\n");
+    const h = await makeHarness({ configText, modelLimits: { contextWindow: 6000, maxOutputTokens: 200 } });
     try {
       const { session } = resolveBinding(h.db, "cli:chat", "cli", {
         model: h.config.agent.model,

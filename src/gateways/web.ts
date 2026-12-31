@@ -7,7 +7,8 @@ import { joinPath, removePath, walkFiles } from "../platform/fs.ts";
 import { startHttpServer, STATIC_ASSETS, type HttpServer } from "../platform/http.ts";
 import type { Logger } from "../platform/log.ts";
 import type { Db } from "../platform/sqlite.ts";
-import { deleteSession, getActiveBranch, getSession, listSessions, deleteBinding, createSession, setBinding } from "../sessions/store.ts";
+import { deleteSession, getActiveBranch, getBinding, getSession, listSessions, deleteBinding, createSession, setBinding } from "../sessions/store.ts";
+import { VERSION } from "../version.ts";
 import type { ApprovalDecision, SessionEntry, StoredMessage } from "../types.ts";
 import type { PendingApproval } from "../tools/approvals.ts";
 import { QueueFullError, type TurnService } from "./turn-service.ts";
@@ -23,6 +24,10 @@ export interface WebGatewayOptions {
   hostname?: string;
   port?: number;
   now?: () => number;
+  /** Whether --yolo is active for this serve process (shown in /api/status). */
+  yolo?: boolean;
+  /** Live YOLO lookup (takes precedence over the static yolo flag). */
+  yoloEnabled?: () => boolean;
 }
 
 interface StreamRecord {
@@ -118,6 +123,7 @@ export class WebGateway {
   private readonly hostname: string;
   private readonly requestedPort: number;
   private readonly now: () => number;
+  private readonly yoloEnabled: () => boolean;
   private server: HttpServer | null = null;
   private readonly activeStreams = new Set<StreamRecord>();
   private readonly pendingApprovals = new Map<string, { resolve: (decision: ApprovalDecision) => void }>();
@@ -134,6 +140,7 @@ export class WebGateway {
     this.hostname = options.hostname ?? options.config.web.bind;
     this.requestedPort = options.port ?? options.config.web.port;
     this.now = options.now ?? (() => Date.now());
+    this.yoloEnabled = options.yoloEnabled ?? (() => options.yolo === true);
   }
 
   start(): number {
@@ -180,6 +187,7 @@ export class WebGateway {
         return await this.handleApprovalDecision(request, decodeURIComponent(approvalMatch[1] as string));
       }
       if (method === "POST" && path === "/api/sessions/new") return this.handleNewSession();
+      if (method === "GET" && path === "/api/status") return this.handleStatus(url.searchParams.get("session") ?? undefined);
       if (method === "GET" && path === "/api/sessions") return this.handleSessionsList();
       const sessionMatch = /^\/api\/sessions\/([^/]+)$/.exec(path);
       if (sessionMatch !== null) {
@@ -339,6 +347,9 @@ export class WebGateway {
         approvalId: request.id,
         tool: request.tool,
         args: request.args,
+        ...(request.label === undefined ? {} : { label: request.label }),
+        ...(request.queued === undefined ? {} : { queued: request.queued }),
+        ...(request.scope === undefined ? {} : { scope: request.scope }),
       });
     });
   }
@@ -350,6 +361,27 @@ export class WebGateway {
   }
 
   // -------------------------------------------------------------- sessions
+
+  /** TUI-header-equivalent data: model, thinking, workspace, session, context budget, yolo. */
+  private handleStatus(sessionParam: string | undefined): Response {
+    const bindingSessionId = getBinding(this.db, "web:main");
+    const requested = sessionParam !== undefined && sessionParam.trim() !== "" ? sessionParam.trim() : undefined;
+    const sessionId = requested ?? bindingSessionId;
+    const context = (sessionId === undefined ? null : this.runner.contextUsage(sessionId)) ?? this.runner.baseContextUsage();
+    return jsonResponse({
+      version: VERSION,
+      provider: this.config.agent.provider,
+      model: this.config.agent.model,
+      thinking: this.config.agent.thinking,
+      workspace: this.paths.workspaceDir,
+      contextWindow: context.contextWindow,
+      budgetTokens: context.budgetTokens,
+      context,
+      sessionId: sessionId ?? null,
+      bindingSessionId: bindingSessionId ?? null,
+      yolo: this.yoloEnabled(),
+    });
+  }
 
   private serializeSession(row: {
     id: string;

@@ -19,6 +19,8 @@ export interface PendingApproval {
   chatKey?: string;
   /** Number of other approvals waiting behind this one. */
   queued?: number;
+  /** Directory the approval applies to; an "always" decision grants the tool for this dir. */
+  scope?: string;
 }
 
 export type ApprovalAsk = (request: PendingApproval, signal: AbortSignal) => Promise<ApprovalDecision>;
@@ -27,6 +29,8 @@ export interface ApprovalGateOptions {
   db: Db;
   timeoutMs: number;
   ask: ApprovalAsk;
+  /** Skip every approval question (CLI --yolo). No rows or grants are written. */
+  yolo?: boolean;
   clock?: () => number;
   newId?: (prefix?: string) => string;
 }
@@ -36,7 +40,9 @@ export interface ApprovalRequestInput {
   turnId: string;
   tool: string;
   args: Record<string, unknown>;
-  /** Exact payload for grants; defaults to stableJson(args). */
+  /** Workspace directory the call runs in; "always" grants this tool for this dir. */
+  scope?: string;
+  /** Exact payload fallback used when no scope is given. */
   grantPayload?: string;
   label?: string;
   chatKey?: string;
@@ -55,6 +61,7 @@ export class ApprovalGate {
   private readonly db: Db;
   private readonly timeoutMs: number;
   private readonly ask: ApprovalAsk;
+  private yoloOn: boolean;
   private readonly clock: () => number;
   private readonly makeId: (prefix?: string) => string;
   /** Serializes delivery: one pending approval at a time. */
@@ -65,8 +72,23 @@ export class ApprovalGate {
     this.db = options.db;
     this.timeoutMs = options.timeoutMs;
     this.ask = options.ask;
+    this.yoloOn = options.yolo === true;
     this.clock = options.clock ?? nowMs;
     this.makeId = options.newId ?? newId;
+  }
+
+  /** Current YOLO bypass state; toggled live by /yolo. */
+  get yolo(): boolean {
+    return this.yoloOn;
+  }
+
+  setYolo(enabled: boolean): void {
+    this.yoloOn = enabled;
+  }
+
+  toggleYolo(): boolean {
+    this.yoloOn = !this.yoloOn;
+    return this.yoloOn;
   }
 
   private hasGrant(tool: string, payload: string): boolean {
@@ -74,7 +96,10 @@ export class ApprovalGate {
   }
 
   async request(input: ApprovalRequestInput, signal: AbortSignal): Promise<ApprovalDecision> {
-    const payload = input.grantPayload ?? stableJson(input.args);
+    if (this.yoloOn) return "allow_once";
+    // "Always allow" is directory-scoped: the grant covers this tool in the
+    // workspace directory, not one exact command string (D45).
+    const payload = input.scope !== undefined ? input.scope : (input.grantPayload ?? stableJson(input.args));
     if (this.hasGrant(input.tool, payload)) return "always";
 
     this.waiting += 1;
@@ -118,6 +143,7 @@ export class ApprovalGate {
       };
       if (input.label !== undefined) pending.label = input.label;
       if (input.chatKey !== undefined) pending.chatKey = input.chatKey;
+      if (input.scope !== undefined) pending.scope = input.scope;
       if (this.waiting > 0) pending.queued = this.waiting;
       const outcome = await this.wait(pending, signal);
       this.db
@@ -139,15 +165,19 @@ export class ApprovalGate {
     return new Promise((resolve) => {
       let settled = false;
       let timer: ReturnType<typeof setTimeout> | undefined;
+      // A per-approval signal that also aborts on timeout, so gateways can
+      // clear their prompt when the approval expires as well as on /stop.
+      const approvalSignal = new AbortController();
 
       const finish = (outcome: WaitOutcome): void => {
         if (settled) return;
         settled = true;
         if (timer !== undefined) clearTimeout(timer);
-        signal.removeEventListener("abort", onAbort);
+        signal.removeEventListener("abort", onParentAbort);
         resolve(outcome);
       };
-      const onAbort = (): void => {
+      const onParentAbort = (): void => {
+        approvalSignal.abort();
         finish({ decision: "deny", status: "denied" });
       };
 
@@ -155,13 +185,14 @@ export class ApprovalGate {
         finish({ decision: "deny", status: "denied" });
         return;
       }
-      signal.addEventListener("abort", onAbort, { once: true });
+      signal.addEventListener("abort", onParentAbort, { once: true });
       timer = setTimeout(() => {
         finish({ decision: "deny", status: "expired" });
+        approvalSignal.abort();
       }, this.timeoutMs);
 
       Promise.resolve()
-        .then(() => this.ask(pending, signal))
+        .then(() => this.ask(pending, approvalSignal.signal))
         .then((decision) => {
           finish({ decision, status: decision === "deny" ? "denied" : "approved" });
         })

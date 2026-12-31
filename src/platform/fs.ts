@@ -114,6 +114,16 @@ export async function writeTextFileAtomic(p: string, content: string, mode = 0o6
   }
 }
 
+export async function writeBytesFile(p: string, bytes: Uint8Array, mode = 0o644): Promise<void> {
+  await ensureDir(dirnamePath(p));
+  await fsp.writeFile(p, bytes, { mode });
+  await fsp.chmod(p, mode);
+}
+
+export async function renamePath(from: string, to: string): Promise<void> {
+  await fsp.rename(from, to);
+}
+
 export async function removePath(p: string): Promise<void> {
   await fsp.rm(p, { recursive: true, force: true });
 }

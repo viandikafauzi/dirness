@@ -16,6 +16,8 @@ import { createLogger, type Logger } from "./platform/log.ts";
 import { nowMs } from "./platform/clock.ts";
 import { closeDatabase, openDatabase, type Db } from "./platform/sqlite.ts";
 import { createProviderForAgent, ProviderError } from "./providers/registry.ts";
+import { listAgentModels, type ProviderModelList } from "./providers/network.ts";
+import { resolveListedModelLimits, type ModelLimits } from "./providers/model-limits.ts";
 import type { Provider } from "./providers/types.ts";
 import { expirePendingApprovals } from "./tools/approvals.ts";
 import type { ApprovalAsk } from "./tools/approvals.ts";
@@ -32,6 +34,14 @@ export interface StartServeOptions {
   provider?: Provider;
   webPort?: number;
   webPortOverride?: boolean;
+  /** Provider-reported limits for the active model; tests inject directly. */
+  modelLimits?: ModelLimits;
+  /** Model listing override for tests. */
+  listModels?: () => Promise<ProviderModelList>;
+  /** Auto-approve every gated tool call across gateways and cron (`--yolo`). */
+  yolo?: boolean;
+  /** Called after Telegram /restart has replied; the CLI serve loop restarts. */
+  onRestartRequested?: () => void;
 }
 
 export interface ServeHandle {
@@ -119,6 +129,12 @@ export async function startServe(options: StartServeOptions = {}): Promise<Serve
     reviewProvider = provider;
   }
 
+  const listModels = options.listModels ?? (() => listAgentModels(config, store));
+  let modelLimits = options.modelLimits;
+  if (modelLimits === undefined) {
+    modelLimits = resolveListedModelLimits(config.agent.provider, config.agent.model, await listModels());
+  }
+
   const router = new GatewayRouter(logger);
   let schedulerRef: Scheduler | null = null;
   const runner = new TurnRunner({
@@ -131,6 +147,8 @@ export async function startServe(options: StartServeOptions = {}): Promise<Serve
     reviewProvider,
     secretValues,
     extensions,
+    modelLimits,
+    ...(options.yolo === true ? { yolo: true } : {}),
     onJobsChanged: () => schedulerRef?.arm(),
   });
   const service = new TurnService({ runner, db, config, logger });
@@ -188,7 +206,10 @@ export async function startServe(options: StartServeOptions = {}): Promise<Serve
       logger,
       service,
       runner,
+      configFile: paths.configFile,
       ...(options.fetchImpl === undefined ? {} : { fetchImpl: options.fetchImpl }),
+      ...(options.onRestartRequested === undefined ? {} : { onRestartRequested: options.onRestartRequested }),
+      listModels,
     });
     router.registerTelegram({
       approval: (request, signal) => telegram!.handleApproval(request, signal),
@@ -209,6 +230,7 @@ export async function startServe(options: StartServeOptions = {}): Promise<Serve
       runner,
       paths,
       ...(options.webPort === undefined ? {} : { port: options.webPort }),
+      yoloEnabled: () => runner.yoloEnabled(),
     });
     await web.start();
     router.registerWeb({

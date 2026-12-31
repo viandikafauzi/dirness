@@ -7,13 +7,8 @@ import { appendMessage } from "../src/sessions/store.ts";
 import type { StoredMessage, ToolResultMessage } from "../src/types.ts";
 import { bindCliSession, makeHarness, newRunner, type TestHarness } from "./harness.ts";
 
-const COMPACT_CONFIG = [
-  "[agent]",
-  "context_window = 6000",
-  "max_output_tokens = 200",
-  "[context]",
-  "keep_recent_tokens = 100",
-].join("\n");
+const COMPACT_CONFIG = ["[context]", "keep_recent_tokens = 100"].join("\n");
+const COMPACT_LIMITS = { contextWindow: 6000, maxOutputTokens: 200 };
 
 function compactRows(h: TestHarness, sessionId: string): number {
   const row = h.db
@@ -36,7 +31,7 @@ async function seedLongHistory(h: TestHarness, sessionId: string): Promise<void>
 
 describe("context budget and compaction", () => {
   test("over-budget history compacts once; next request starts with summary then kept tail; originals untouched", async () => {
-    const h = await makeHarness({ configText: COMPACT_CONFIG });
+    const h = await makeHarness({ configText: COMPACT_CONFIG, modelLimits: COMPACT_LIMITS });
     try {
       const sessionId = bindCliSession(h);
       await seedLongHistory(h, sessionId);
@@ -106,7 +101,7 @@ describe("context budget and compaction", () => {
   });
 
   test("a failed summary call still sends the turn with the oldest messages dropped, and logs", async () => {
-    const h = await makeHarness({ configText: COMPACT_CONFIG });
+    const h = await makeHarness({ configText: COMPACT_CONFIG, modelLimits: COMPACT_LIMITS });
     try {
       const sessionId = bindCliSession(h);
       await seedLongHistory(h, sessionId);
@@ -134,14 +129,13 @@ describe("context budget and compaction", () => {
   });
 
   test("reported input tokens twice the estimate double the effective budget; restart resets the scale", async () => {
-    const configText = ["[agent]", "context_window = 6000", "max_output_tokens = 100", "[context]", "keep_recent_tokens = 100"].join(
-      "\n",
-    );
+    const configText = ["[context]", "keep_recent_tokens = 100"].join("\n");
+    const modelLimits = { contextWindow: 6000, maxOutputTokens: 100 };
     const longText = "x".repeat(6000);
 
     // Scale 2: turn 1 reports twice the estimate; turn 2 then triggers compaction.
     {
-      const h = await makeHarness({ configText });
+      const h = await makeHarness({ configText, modelLimits });
       try {
         const sessionId = bindCliSession(h);
         h.provider.enqueueText("hi", {
@@ -168,7 +162,7 @@ describe("context budget and compaction", () => {
 
     // Restart: the same history and message on a fresh runner stays under budget at scale 1.
     {
-      const h = await makeHarness({ configText });
+      const h = await makeHarness({ configText, modelLimits });
       try {
         const sessionId = bindCliSession(h);
         const runner1 = newRunner(h);
@@ -225,7 +219,7 @@ describe("context budget and compaction", () => {
 
   test("trim only touches the request view, keeps the newest two tool results, and never edits rows", async () => {
     const { trimOldToolResults } = await import("../src/loop/compact.ts");
-    const h = await makeHarness({ configText: COMPACT_CONFIG });
+    const h = await makeHarness({ configText: COMPACT_CONFIG, modelLimits: COMPACT_LIMITS });
     try {
       const sessionId = bindCliSession(h);
       const entries = [

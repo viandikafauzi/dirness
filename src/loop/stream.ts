@@ -21,6 +21,7 @@ export async function streamAssistant(
 ): Promise<AssistantMessage> {
   let text = "";
   let thinking = "";
+  let thinkingSignature = "";
   const partialCalls = new Map<number, PartialToolCall>();
   let stopReason: StopReason = "end_turn";
   let usage: StreamUsage | undefined;
@@ -38,6 +39,9 @@ export async function streamAssistant(
           break;
         case "thinking_delta":
           thinking += event.delta;
+          break;
+        case "thinking_signature":
+          thinkingSignature += event.signature;
           break;
         case "toolcall_start":
           partialCalls.set(event.index, { id: event.id, name: event.name, args: "" });
@@ -104,6 +108,7 @@ export async function streamAssistant(
     ts: Date.now(),
   };
   if (thinking !== "") message.thinking = thinking;
+  if (thinkingSignature !== "") message.thinkingSignature = thinkingSignature;
   if (usage !== undefined) message.usage = usage;
   if (errorMessage !== undefined) message.errorMessage = errorMessage;
   return message;

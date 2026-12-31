@@ -2,6 +2,8 @@
 #
 # Copy to ~/.dirness/config.toml (mode 0600 recommended). Every value below is
 # the built-in default except where noted. Unknown keys are a startup error.
+# Model limits (context_window, max_output_tokens) are not config: dirness reads
+# them from the provider's /models response; legacy keys are ignored.
 #
 # No credential values belong in this file. A key that names a secret holds the
 # NAME of a secret: resolved from DIRNESS_SECRET_<NAME> in the environment,
@@ -12,8 +14,7 @@ workspace = "~/.dirness/workspace"   # default: $DIRNESS_HOME/workspace
 timezone = ""                    # "" = the system timezone; else an IANA name, e.g. "Asia/Jakarta"
 provider = "openrouter"          # a [providers.<name>] key
 model = "your-provider/your-model"
-context_window = 128000          # set to your model's window; dirness ships no catalog
-max_output_tokens = 4096
+thinking = "off"                 # off | low | medium | high (reasoning effort)
 max_tool_iterations = 50
 
 # Provider profiles below are examples; dirness has no built-in profiles.

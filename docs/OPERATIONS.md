@@ -5,8 +5,24 @@ is stated. Repo root: `/home/pi/dirness`. Runtime home: `~/.dirness` (override `
 
 ## What exists right now (phases 0–11)
 
-- CLI commands: `serve`, `doctor` (`--network`), `run`, `chat`, `skills list|show`, `memory show`,
-  `sessions list|delete|rename`, `grants list|revoke`, `--version`, `--help`.
+- CLI commands: `serve` (`--yolo`, `--setup`), `doctor` (`--network`), `run` (`--new`, `--yolo`),
+  `chat` (`--session`, `--yolo`), bare `dirness` (interactive chat), `skills list|show`,
+  `memory show`, `sessions list|delete|rename`, `grants list|revoke`, `update` (`--version <tag>`),
+  `uninstall` (`--yes`, `--keep-data`), `--version`, `--help`.
+- Local TUI on a TTY (header with model, provider-derived context window, thinking level, workspace
+  directory and session; chat-style transcript, input box, numbered approval panel, `/config`
+  settings panel); line REPL when stdin or stdout is not a TTY. Shared `cli/chat-runtime.ts`.
+- `agent.thinking` (`off|low|medium|high`) mapped to provider reasoning fields; `/config <key> <value>`
+  changes model/thinking/bash approval live and persists to `config.toml` (line patcher keeps
+  comments). Context window and max output come from the provider `/models` metadata (D56).
+  `/model`, `/thinking` and `/reasoning` are aliases for those settings; `/restart` in Telegram
+  restarts the serve process only (D52). `--yolo` skips every approval (no rows/grants).
+- Approvals: "Always allow" is directory-scoped per tool (`grants.payload` = real workspace dir),
+  so bash/schedule/skill delete are allowed in that workspace and re-ask in another directory.
+  Telegram approval messages are edited in place with the outcome and buttons removed.
+- `dirness serve` on a TTY runs interactive setup for missing provider key, web token, Telegram
+  bot token (getMe) and `allow_users` (getUpdates discovery or typed id); `--setup` forces the
+  Telegram prompt. Non-TTY keeps exit 2 on missing gateway secrets.
 - Config + secrets loading, SQLite (all v1 tables), sessions/entries/FTS, the turn loop with
   token budget, compaction and tool-output spill, all eight core tools (`read` / `write` / `edit` /
   `bash` / `memory` / `skill_manage` / `delegate` / `schedule`) with approval gate + grants,
@@ -56,7 +72,7 @@ export PATH="$HOME/.bun/bin:$PATH"
 
 ```bash
 cd /home/pi/dirness
-bun run check          # tsc --noEmit + bun test  -> "119 pass, 0 fail"
+bun run check          # tsc --noEmit + bun test  -> "178 pass, 0 fail"
 bun run build          # -> dist/dirness (bun-linux-arm64, ~109 MB)
 ./dist/dirness --version
 ```
@@ -98,8 +114,6 @@ the rest of the example file if you prefer):
 [agent]
 provider = "opencode-go"
 model = "deepseek-v4.1-flash"
-context_window = 128000
-max_output_tokens = 256
 
 [providers.opencode-go]
 kind = "openai"
@@ -162,9 +176,11 @@ DIRNESS_HOME=~/.dirness ./dist/dirness run --new "Reply with exactly: OK"
 - `run` creates the home directories and opens/creates `dirness.db` (migrations run at open).
 - Session binding is `cli:<session>`; default session is `default`. `--session work` uses
   `cli:work`; `--new` deletes that binding so the next turn starts a fresh session.
-- A bash tool call needs approval: the prompt shows the full command on stderr and reads one line
-  from stdin — `y` (once), `a` (always → exact-command grant stored in `grants`), anything else
-  denies. Deny is returned to the model as an error tool result and the loop continues.
+- A bash tool call needs approval: the prompt shows `dir: <workspace>` and the full command on
+  stderr and reads one line from stdin — `y` (once), `a` (always → directory grant for the tool in
+  that workspace; later bash commands in the same dir skip the prompt, another dir asks again),
+  anything else denies. Deny is returned to the model as an error tool result and the loop
+  continues. `--yolo` skips the gate for the whole run (no approval rows).
 - Check what was stored:
 
 ```bash
@@ -178,27 +194,62 @@ print(list(db.execute("select provider, model, input_tokens, output_tokens from 
 PY
 ```
 
-## 5b. Interactive chat (the CLI mode)
+## 5b. Interactive chat (TUI on a TTY, line REPL when piped)
 
 ```bash
-DIRNESS_HOME=~/.dirness ./dist/dirness chat               # binds cli:chat
-DIRNESS_HOME=~/.dirness ./dist/dirness chat --session work # binds cli:work
+DIRNESS_HOME=~/.dirness ./dist/dirness                      # TUI, binds cli:chat
+DIRNESS_HOME=~/.dirness ./dist/dirness chat                 # same
+DIRNESS_HOME=~/.dirness ./dist/dirness chat --session work  # binds cli:work
+DIRNESS_HOME=~/.dirness ./dist/dirness --yolo               # TUI, approvals skipped
 ```
+
+TUI (stdin and stdout are TTYs):
+
+- Header: `dirness <version> · provider/model · ctx <used>/<window> · auto <budget> · think <level> ·
+  <workspace dir> · cli:<session>` (plus `YOLO` when active); `used` is the scaled context estimate
+  and `auto` is the auto-compaction threshold (`floor(context_window * max_context_ratio) -
+  max_output_tokens`), where both window and output limit come from the provider's `/models`
+  metadata for the active model (D56). Narrow terminals drop version/session and `auto`, and keep
+  the directory tail.
+- Transcript in chat style: user prompts are right-aligned (cyan bold, no label), assistant text
+  and `[tool]` lines are left-aligned (no `dirness:` label); dim system lines, red errors; bordered
+  input box with block cursor; footer with status and key hints. After a completed turn the status
+  shows `tokens <in> in / <out> out · <tps> tok/s · cache hit XX.X%` (output tokens over summed
+  model streaming time; cache hit = cached input / input tokens, one decimal, `0.0%` when empty).
+  While a turn runs, messages typed are queued FIFO; slash commands run immediately.
+- Keys: Enter sends, Backspace/Delete, arrows, Home/End, Ctrl+A/E/U/K/W edit; Esc or Ctrl+C aborts the
+  active turn; Ctrl+C on idle (or `/exit`) exits after draining the aborted turn; Ctrl+D exits when
+  the input is empty.
+- Approvals replace the panel above the input with numbered choices `1 Allow once`, `2 Always
+  allow (this dir)`, `3 Deny`; `1`/`2`/`3` (and `y`/`a`/`n`) resolve immediately without Enter,
+  arrows move the highlight and Enter confirms, Esc denies. The panel shows `dir:` plus the
+  command/args; selection starts on Allow once.
+- `/config` with no arguments opens the settings panel: ↑/↓ select, Enter edits the value, Esc
+  closes. Editing model/thinking/bash approval updates the live config and rewrites that key in
+  `config.toml` (comments preserved, mode 0600); context window and output limit are not settings
+  (D56). Direct `/config <key> <value>` (short or dotted key) works in TUI, line REPL, and Telegram
+  when `serve` passes the config path.
+
+Line REPL (piped or non-TTY):
 
 - Plain lines run turns. Streamed assistant text goes to stdout; the banner, `dirness> ` prompt,
   `[tool] <name> <args preview>` lines, errors, and approval prompts go to stderr. One
   `TurnRunner` lives for the whole chat (prompt/tools frozen, token scale, skills index).
-- Approvals: the prompt appears on stderr and reads one line from the same stdin: `y` (once),
-  `a` (always -> exact grant), anything else or EOF denies. A denied call is an error tool
-  result; the loop continues.
+- Approvals: the prompt appears on stderr and reads one line from the same stdin: `y` (once), `a`
+  (always → directory grant), anything else or EOF denies. A denied call is an error tool result;
+  the loop continues.
 - Slash commands (no model call, except `/learn`'s turn):
   - `/new` - clear the binding; the next message starts a fresh session with a title from its first line.
   - `/compact` - summarize older history now (same code as automatic compaction).
+  - `/model [name]` - with no argument, query `GET <base>/models` on the active provider and open a picker: a scrolling panel in the TUI (↑/↓/Home/End select, Enter saves, Esc closes) or an inline keyboard in Telegram (`✓` marks current, click saves). With `[name]` set `agent.model` directly. Both save to `config.toml`.
+  - `/thinking [level]` and `/reasoning [level]` - show or change reasoning effort; both call the same function.
   - `/stop` - abort the active turn when there is one (chat runs turns synchronously, so it
     usually answers `no active turn`).
   - `/status` - model, session id, title, turn state, queue length, skill count, enabled job count, version.
   - `/skills` - list `- name: description` from the live index.
   - `/learn <text>` - run one turn with the skill-writing prompt for `<text>`, then force the combined review.
+  - `/config [key] [value]` - list/show/change live settings; values are saved to `config.toml`.
+  - `/yolo [on|off]` - toggle process-wide approval bypass live (off by default; not persisted; TUI and Telegram too).
   - `/title [text]` - show the current title, or set it (max 120 chars).
   - `/help` - list commands. `/exit` or `/quit` (or Ctrl+D) leaves the REPL.
   - Any other `/name` prints `unknown command /name (try /help)` and makes no model call.
@@ -219,7 +270,7 @@ Exit code is 0 on `/exit`/EOF; config or secrets errors print `dirness chat: ...
 # id=s_... source=cli kind=chat entries=12 bytes=3456 last=2026-12-31 11:18 binding=cli:chat title="Smoke test"
 ./dist/dirness sessions rename <id> "New title"
 ./dist/dirness sessions delete <id>          # also removes its tool-output/<id> folder
-./dist/dirness grants list                   # key=... tool=bash payload="echo hi" created=...
+./dist/dirness grants list                   # key=... tool=bash payload="/path/to/workspace" created=...
 ./dist/dirness grants revoke <key> | grants revoke all
 ./dist/dirness skills list                   # - name: description (uses=N, patches=N[, last=...])
 ./dist/dirness skills show <name>            # raw SKILL.md
@@ -232,10 +283,19 @@ Unknown ids exit 1; usage errors exit 2. All of these ensure the home dirs and o
 ## 5d. Serve, Telegram, and web
 
 ```bash
-DIRNESS_HOME=~/.dirness ./dist/dirness serve
+DIRNESS_HOME=~/.dirness ./dist/dirness serve                # on a TTY: prompts for missing setup first
+DIRNESS_HOME=~/.dirness ./dist/dirness serve --setup        # force the Telegram prompt even if disabled
+DIRNESS_HOME=~/.dirness ./dist/dirness serve --yolo         # auto-approve every gated tool call
 # ready line on stdout: dirness 0.1.0 ready port=8787 telegram=on web=on skills=0 extensions=0 jobs=0
 ```
 
+- Interactive setup on a TTY before boot: missing provider `api_key` secret is asked; a missing web
+  token secret is generated (32-byte base64url) and printed once; a missing Telegram bot token is
+  asked and checked with `getMe` (empty skips and writes `telegram.enabled = false`); if
+  `telegram.allow_users` is empty it asks you to send a private message to the bot (discovers your
+  id via `getUpdates` for up to 20 s) or type your numeric id. When everything is present it asks
+  nothing and makes no network call. Non-TTY (systemd) keeps the old behavior: missing enabled
+  gateway secret exits 2.
 - Boot order: config, secrets (enabled gateway secrets must exist or exit 2), dirs, SQLite +
   migrations, expire stale pending approvals, redacting logger, extensions, providers, runner +
   turn service, scheduler, Telegram poller (if enabled), web server (if enabled), ready line.
@@ -247,16 +307,48 @@ DIRNESS_HOME=~/.dirness ./dist/dirness serve
 - Telegram: only private chats from `telegram.allow_users`; binding `tg:<chat>`. Replies are
   plain text split into ≤4000-char chunks on newline boundaries; `sendChatAction("typing")`
   runs on `turn_start` and every 4 s; slash commands go through the shared command set plus
-  `/approve` and `/deny`; approvals show inline buttons `Allow once`, `Always allow`, `Deny`
-  (callback queries also resolve them); the getUpdates offset persists in `meta.telegram_offset`.
+  `/approve` and `/deny`; approvals show inline buttons `Allow once`, `Always allow`, `Deny` with
+  the command and `dir: <workspace>` (callback queries also resolve them); once decided (button,
+  `/approve`, `/deny`, timeout, abort, stop) the message is edited to show `→ approved...`/`→
+  denied...` and the keyboard is removed; the getUpdates offset persists in `meta.telegram_offset`.
+- Remote restart from Telegram: `/restart` replies `restarting dirness service…`, then `cmdServe`
+  stops the handle cleanly. Under systemd (`INVOCATION_ID`/`JOURNAL_STREAM`) it exits 1 so
+  `Restart=on-failure` starts a fresh process (loading a newly updated binary/config); outside
+  systemd it spawns a detached `selfCommand()` copy and exits 0. The machine is never rebooted.
+  `/model`, `/thinking`, `/reasoning` work from Telegram when serve passes `configFile` (it does); `/model` with no arguments sends an inline keyboard of models queried from the active provider, and clicking one saves it through `setConfigValue`.
 - Web: `web.bind:web.port` (default `127.0.0.1:8787`), bearer token = the `web` secret value for
   all `/api/*` routes, static app at `/`. `POST /api/chat` streams NDJSON `TurnEvent`s plus
-  `approval_request`; `POST /api/approvals/:id` decides; sessions/skills/memory/usage endpoints
+  `approval_request`; `turn_end` includes `generationMs` and `context` for tokens/s and header updates (D54); `POST /api/approvals/:id` decides; `GET /api/status[?session=<id>]` returns the TUI-style model/thinking/workspace/session/context/yolo data; the mobile layout fits 390x844 with the status header and token footer, and chat restores the `web:main` session. Sessions/skills/memory/usage endpoints
   feed the five views. Access remotely through an SSH tunnel; keep the bind on loopback.
 - Cron jobs run in the same process: prompt jobs create/extend `cron_<jobId>` sessions and
   deliver final text to the job's chat (`tg:*` or open web stream; no web stream logs
   `web_deliver_no_stream` and the transcript is still in Sessions); shell jobs run through bash
   with captured output under `tool-output/cron/`; missed runs while stopped are skipped.
+
+## 5e. Update and uninstall
+
+```bash
+DIRNESS_HOME=~/.dirness dirness update                    # latest GitHub release
+DIRNESS_HOME=~/.dirness dirness update --version v0.2.0   # specific tag
+DIRNESS_HOME=~/.dirness dirness uninstall                 # asks on a TTY
+DIRNESS_HOME=~/.dirness dirness uninstall --yes --keep-data   # scripted, keep runtime home
+```
+
+- `dirness update` uses the same release URLs, asset names, and SHA-256 check as `install.sh`:
+  `DIRNESS_RELEASE_BASE` overrides the base (mirrors/tests); without it a `--version` tag downloads
+  from `releases/download/<tag>` and no tag from `releases/latest/download`. It downloads
+  `dirness-linux-arm64` plus `dirness-linux-arm64.sha256`, verifies the hash, writes a staged
+  `.dirness.new.<id>` next to the target (0755), runs `<staged> --version`, then renames it over the
+  running executable. Linux arm64 only (exit 2 otherwise); refuses to run when the executable is
+  `bun` (source checkout, exit 1). Failures exit 1, remove the staged file, and leave the installed
+  binary alone. Config, secrets, and data are never touched.
+- `dirness uninstall` asks `Remove <binary> and <home>? [y/N]` on a TTY. Without a TTY it requires
+  `--yes` (exit 2 otherwise); declining prints `cancelled` and exits 1 without removing anything.
+  `--keep-data` removes only the binary. It refuses when `DIRNESS_HOME` resolves to `/` or `$HOME`.
+  It never runs `sudo`; when a binary was removed it prints the systemd cleanup command
+  (`sudo systemctl disable --now dirness && sudo rm /etc/systemd/system/dirness.service`).
+- Restart the service after updating: `sudo systemctl restart dirness`. Migrations are forward-only;
+  do not downgrade after a newer binary migrated the database.
 
 ## 6. Tests
 
@@ -306,12 +398,16 @@ model/prompt/provider.
 | `database schema version N is newer than this binary supports` | Checkout/binary is older than the DB. Use a binary from the newer commit, or a new `DIRNESS_HOME` (never boot on a broken DB). |
 | `secrets.toml: invalid secret name "..."` | Secret names must match `[A-Za-z0-9_.-]+` (no spaces, no quotes required inside the value). |
 | `dirness run: missing prompt` / `--session needs a value` | Argument usage; `dirness run "<prompt>"`, `--session <id>`, `--new`. |
-| `dirness chat: unknown option --x` | `chat` takes only `--session <id>`; no positional arguments. |
+| `dirness chat: unknown option --x` | `chat` takes only `--session <id>` and `--yolo`; no positional arguments. |
 | `/status` shows `session: (none)` | The binding was cleared (`/new`) or no message has been sent yet. Send a line to create the session. |
 | `/compact` says `nothing to compact: nothing older to summarize` | Everything fits the keep window (`context.keep_recent_tokens`, clamped to 40% of the window) or the session has no entries. |
-| Repeated compaction or odd budget | Check `agent.context_window`, `agent.max_output_tokens`, `context.max_context_ratio`. The token scale is in-memory per session and resets to 1 on restart (`TokenScale`). |
+| Repeated compaction or odd budget | Check `context.max_context_ratio`; context window and output limit come from the provider's `/models` metadata for the active model (D56). The token scale is in-memory per session and resets to 1 on restart (`TokenScale`). |
 | `review_provider_fallback` in logs | `review.provider` names a missing or broken profile; the review used the agent's provider instead. |
-| `dirness serve: missing secret "telegram_bot" for telegram.token` | Enabled gateway secret is absent. Add it to `secrets.toml` (0600) or export `DIRNESS_SECRET_TELEGRAM_BOT` / `DIRNESS_SECRET_WEB`; `serve` exits 2 before opening the DB. |
+| `dirness serve: missing secret "telegram_bot" for telegram.token` | Enabled gateway secret is absent. On a TTY `dirness serve` asks for it; for systemd add it to `secrets.toml` (0600) or export `DIRNESS_SECRET_TELEGRAM_BOT` / `DIRNESS_SECRET_WEB`; non-TTY `serve` exits 2. |
+| `dirness serve: --setup needs an interactive terminal` | `--setup` needs stdin and stdout TTYs; run it by hand over SSH, not under systemd. |
+| Always-allow still prompts after an upgrade | Pre-D45 grants stored exact command/spec payloads and no longer match directory-scoped grants. Re-allow in the new build or clear old rows with `dirness grants revoke all`. |
+| `/config` says `config file path is not available here` | Only interfaces that know `config.toml` support `/config` (TUI, line chat, and `serve`'s Telegram); a bare extension/test context without `configFile` refuses. |
+| TUI looks garbled or keys echo | Use a real UTF-8 terminal with TTY stdin/stdout; piping or redirecting falls back to the line REPL. `TERM` must support ANSI escape sequences (default on Raspberry Pi OS). |
 | `fail network provider <name> HTTP 401: authentication rejected` | `doctor --network` reached the provider but the key was rejected. Check the secret value. |
 | `fail network telegram Unauthorized` | The Telegram bot token is invalid/revoked; copy a fresh token from BotFather. |
 | `fail sqlite ... foreign_key_violations=1` | The database has an orphan row; restore from a copy or investigate before running `serve`. |
@@ -320,19 +416,17 @@ model/prompt/provider.
 
 ## 9. Where things live (short map)
 
-- `src/main.ts` → CLI dispatch (`runCli(argv, {env, out, err, raw, readLine})`; tests import this).
-- `src/cli/` → `run.ts` (`parseRunArgs`, `runOneShot`, approval prompt helpers), `chat.ts`
-  (`runChat`, `cmdChat`), `doctor.ts`, `skills.ts`, `memory.ts`, `sessions.ts`, `grants.ts`,
-  `runtime.ts` (`secretValuesFor`, `reviewProviderFor`), `io.ts`.
-- `src/config/` → `types.ts` (defaults), `load.ts` (strict validation), `secrets.ts`, `home.ts`, `toml.ts`.
+- `src/main.ts` → CLI dispatch (`runCli(argv, {env, out, err, raw, readLine})`; tests import this). Bare `dirness` and chat flags route to `cmdChat`.
+- `src/cli/` → `run.ts` (`parseRunArgs`, `runOneShot`, approval prompt helpers), `chat.ts` (`runChat`, `cmdChat`), `chat-runtime.ts` (shared `ChatRuntime`), `tui.ts` (`TuiSession`, `runTui`), `tui-render.ts` (pure `renderTui`), `keys.ts` (`parseKeys`), `tui-edit.ts` (`applyEditKey`), `setup.ts` (`ensureServeSetup`), `serve.ts` (`parseServeArgs`, `cmdServe`), `update.ts` (`updateDirness`, `resolveReleaseBase`), `uninstall.ts` (`runUninstall`), `doctor.ts`, `skills.ts`, `memory.ts`, `sessions.ts`, `grants.ts`, `runtime.ts` (`secretValuesFor`, `reviewProviderFor`), `io.ts`.
+- `src/config/` → `types.ts` (defaults), `load.ts` (strict validation), `secrets.ts`, `home.ts`, `toml.ts`, `toml-edit.ts` (`patchTomlRaw`), `edit.ts` (`EDITABLE_SETTINGS`, `setConfigValue`), `edit-types.ts`.
 - `src/platform/` → fs, clock, log, timers, sqlite (+ `sqlite/migrations/001_init.sql`), spawn,
-  stdio (`askLine`, `createLineReader`), random, hash, text, runtime.
+  stdio (`askLine`, `createLineReader`), terminal (`openRawTerminal`, `terminalSize`), random, hash, text, runtime.
 - `src/loop/` → `request.ts` (system prompt, helper prompt, rendering, transcript text), `stream.ts` (event →
   message), `tokens.ts` (estimator, budget, `TokenScale`), `compact.ts` (`compactSession`,
   `prepareRequest`, trim/drop helpers), `helpers.ts` (`runHelpers` for `delegate`), `run-turn.ts`
   (`TurnRunner`, `reviewIfDue`), `events.ts`.
 - `src/providers/` → `types.ts`, `openai.ts`, `anthropic.ts`, `sse.ts`, `retry.ts`, `errors.ts`,
-  `affinity.ts`, `registry.ts`, `network.ts` (doctor reachability + Telegram `getMe`).
+  `affinity.ts`, `registry.ts`, `network.ts` (doctor reachability, `/models` listing for the TUI picker, Telegram `getMe`).
 - `src/tools/` → `core.ts` (tool list), `read.ts`, `write.ts`, `edit.ts`, `bash.ts`,
   `memory.ts`, `skill-manage.ts`, `delegate.ts`, `schedule.ts`, `run-tool.ts`, `approvals.ts`,
   `validate.ts`, `registry.ts`, `spill.ts`, `paths.ts`, `read-tracker.ts`.
@@ -357,8 +451,9 @@ model/prompt/provider.
 - `src/sessions/` → `store.ts` (entries, bindings, projection, delete, `listSessions`,
   `setSessionTitle`), `usage.ts`.
 - `tests/` → `harness.ts`, `fake-provider.ts`, per-module tests (`compact`, `skills`, `memory`,
-  `chat`, `loop`, `tools`, `sessions`, `sqlite`, `config`, `secrets`, `cli`, `run-cli`,
-  `provider-http`, `cron`, `extensions`, `delegate`, `telegram`, `web`, `doctor`);
+  `chat`, `tui`, `setup`, `config-edit`, `loop`, `tools`, `sessions`, `sqlite`, `config`,
+  `secrets`, `cli`, `run-cli`, `provider-http`, `cron`, `extensions`, `delegate`, `telegram`,
+  `web`, `doctor`, `install`, `update`, `uninstall`, `models`);
   `bench/bench.py` + `bench/measure-pi.py` for measurement; `scripts/pi-verify.sh` for the Pi
   definition-of-done checks; `docs/INSTALL.md` for deployment.
 

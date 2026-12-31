@@ -10,7 +10,7 @@ describe("loadConfig", () => {
       const loaded = loadConfig({ home: tmp.dir });
       expect(loaded.exists).toBe(false);
       expect(loaded.config.agent.provider).toBe("openrouter");
-      expect(loaded.config.agent.context_window).toBe(128000);
+      expect(loaded.config.agent.thinking).toBe("off");
       expect(loaded.config.context.max_context_ratio).toBe(0.8);
       expect(loaded.config.memory.max_chars_memory).toBe(2200);
       expect(loaded.config.memory.max_chars_user).toBe(1375);
@@ -35,7 +35,7 @@ describe("loadConfig", () => {
       expect(config.providers.openrouter.base_url).toBe("https://openrouter.ai/api/v1");
       expect(config.providers.anthropic.kind).toBe("anthropic");
       expect(config.providers.anthropic.prompt_cache).toBe(true);
-      expect(config.agent.context_window).toBe(128000);
+      expect(config.agent.thinking).toBe("off");
       expect(config.telegram.allow_users).toEqual([]);
     } finally {
       await tmp.cleanup();
@@ -72,6 +72,18 @@ describe("loadConfig", () => {
       expect(config.telegram.allow_users).toEqual([101, 202]);
       expect(config.extensions.settings.hello?.greeting).toBe("hi");
       expect(config.providers.echo?.options.model).toBe("echo-1");
+    } finally {
+      await tmp.cleanup();
+    }
+  });
+
+  test("legacy agent context_window and max_output_tokens keys are ignored", async () => {
+    const tmp = await makeTempDir();
+    try {
+      await writeConfig(tmp.dir, "[agent]\ncontext_window = 64000\nmax_output_tokens = 2048\n");
+      const { config } = loadConfig({ home: tmp.dir });
+      expect("context_window" in config.agent).toBe(false);
+      expect("max_output_tokens" in config.agent).toBe(false);
     } finally {
       await tmp.cleanup();
     }
@@ -116,6 +128,11 @@ describe("loadConfig", () => {
       await writeConfig(tmp.dir, '[agent]\ntimezone = "Mars/Olympus"\n');
       expect(captureError(() => loadConfig({ home: tmp.dir })).message).toContain(
         '"agent.timezone" is not a valid IANA time zone',
+      );
+
+      await writeConfig(tmp.dir, '[agent]\nthinking = "max"\n');
+      expect(captureError(() => loadConfig({ home: tmp.dir })).message).toContain(
+        '"agent.thinking" must be one of: off, low, medium, high',
       );
     } finally {
       await tmp.cleanup();

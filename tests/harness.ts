@@ -3,6 +3,7 @@ import { ensureHomeDirs, resolvePaths, type HomePaths } from "../src/config/home
 import type { Config } from "../src/config/types.ts";
 import { TurnRunner, type TurnRunnerOptions } from "../src/loop/run-turn.ts";
 import { createLogger, type Logger } from "../src/platform/log.ts";
+import type { ModelLimits } from "../src/providers/model-limits.ts";
 import { openDatabase, type Db } from "../src/platform/sqlite.ts";
 import { resolveBinding } from "../src/sessions/store.ts";
 import type { ApprovalAsk } from "../src/tools/approvals.ts";
@@ -20,6 +21,7 @@ export interface TestHarness {
   logs: string[];
   ask: ApprovalAsk;
   runner: TurnRunner;
+  modelLimits: ModelLimits;
   cleanup: () => Promise<void>;
 }
 
@@ -27,7 +29,10 @@ export interface HarnessOptions {
   configText?: string;
   ask?: ApprovalAsk;
   secretValues?: string[];
+  modelLimits?: ModelLimits;
 }
+
+export const DEFAULT_MODEL_LIMITS: ModelLimits = { contextWindow: 128000, maxOutputTokens: 4096 };
 
 export async function makeHarness(options: HarnessOptions = {}): Promise<TestHarness> {
   const tmp = await makeTempDir();
@@ -46,6 +51,7 @@ export async function makeHarness(options: HarnessOptions = {}): Promise<TestHar
     },
   });
   const ask: ApprovalAsk = options.ask ?? (async () => "allow_once");
+  const modelLimits = options.modelLimits ?? DEFAULT_MODEL_LIMITS;
   const runner = new TurnRunner({
     db,
     config,
@@ -53,6 +59,7 @@ export async function makeHarness(options: HarnessOptions = {}): Promise<TestHar
     logger,
     provider,
     ask,
+    modelLimits,
     secretValues: options.secretValues,
   });
   return {
@@ -66,6 +73,7 @@ export async function makeHarness(options: HarnessOptions = {}): Promise<TestHar
     logs,
     ask,
     runner,
+    modelLimits,
     cleanup: async () => {
       db.close();
       await tmp.cleanup();
@@ -82,6 +90,7 @@ export function newRunner(h: TestHarness, overrides: Partial<TurnRunnerOptions> 
     logger: h.logger,
     provider: h.provider,
     ask: h.ask,
+    modelLimits: h.modelLimits,
     ...overrides,
   });
 }

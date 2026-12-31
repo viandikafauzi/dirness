@@ -1,6 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import { createAnthropicProvider } from "../src/providers/anthropic.ts";
 import { affinityHeaders, isOpencodeBaseUrl } from "../src/providers/affinity.ts";
+import { streamAssistant } from "../src/loop/stream.ts";
 import { ProviderHttpError } from "../src/providers/errors.ts";
 import { createOpenAIProvider } from "../src/providers/openai.ts";
 import { withRetry } from "../src/providers/retry.ts";
@@ -117,6 +118,21 @@ describe("OpenCode affinity header", () => {
 });
 
 describe("OpenAI-compatible adapter", () => {
+  test("thinking level sends reasoning_effort; off omits it", async () => {
+    await withServer(
+      () => sseResponse(['data: {"choices":[{"delta":{},"finish_reason":"stop"}]}', "data: [DONE]"]),
+      async (baseUrl, captured) => {
+        const provider = createOpenAIProvider({ name: "test-openai", baseUrl, apiKey: "k" });
+        await collect(provider, { ...sampleRequest(), thinking: "medium" });
+        await collect(provider, { ...sampleRequest(), thinking: "off" });
+        const medium = captured[0]?.body as Record<string, unknown>;
+        const off = captured[1]?.body as Record<string, unknown>;
+        expect(medium.reasoning_effort).toBe("medium");
+        expect("reasoning_effort" in off).toBe(false);
+      },
+    );
+  });
+
   test("parses text, streamed tool-call arguments, finish reason, and usage", async () => {
     await withServer(
       () =>
@@ -175,6 +191,81 @@ describe("OpenAI-compatible adapter", () => {
 });
 
 describe("Anthropic adapter", () => {
+  test("thinking deltas and signature are stored and replayed before tool use", async () => {
+    await withServer(
+      () =>
+        sseResponse([
+          'event: content_block_start\ndata: {"type":"content_block_start","index":0,"content_block":{"type":"thinking"}}',
+          'event: content_block_delta\ndata: {"type":"content_block_delta","index":0,"delta":{"type":"thinking_delta","thinking":"hmm"}}',
+          'event: content_block_delta\ndata: {"type":"content_block_delta","index":0,"delta":{"type":"signature_delta","signature":"sig123"}}',
+          'event: content_block_stop\ndata: {"type":"content_block_stop","index":0}',
+          'event: content_block_start\ndata: {"type":"content_block_start","index":1,"content_block":{"type":"text","text":""}}',
+          'event: content_block_delta\ndata: {"type":"content_block_delta","index":1,"delta":{"type":"text_delta","text":"Hi"}}',
+          'event: content_block_stop\ndata: {"type":"content_block_stop","index":1}',
+          'event: message_delta\ndata: {"type":"message_delta","delta":{"stop_reason":"end_turn"},"usage":{"output_tokens":2}}',
+          'event: message_stop\ndata: {"type":"message_stop"}',
+        ]),
+      async (baseUrl, captured) => {
+        const provider = createAnthropicProvider({ name: "t", baseUrl, apiKey: "k", promptCache: true });
+        const message = await streamAssistant(
+          provider,
+          { ...sampleRequest(), messages: [{ role: "user", text: "hi" }] },
+          new AbortController().signal,
+        );
+        expect(message.thinking).toBe("hmm");
+        expect(message.thinkingSignature).toBe("sig123");
+        expect(message.text).toBe("Hi");
+
+        await collect(provider, {
+          ...sampleRequest(),
+          messages: [
+            { role: "user", text: "hi" },
+            {
+              role: "assistant",
+              text: "",
+              toolCalls: [{ id: "call_1", name: "bash", arguments: '{"command":"ls"}' }],
+              thinking: "hmm",
+              thinkingSignature: "sig123",
+            },
+            { role: "toolResult", toolCallId: "call_1", toolName: "bash", content: "x", isError: false },
+          ],
+        });
+        const body = captured[1]?.body as {
+          messages: Array<{ role: string; content: Array<Record<string, unknown>> }>;
+        };
+        expect(body.messages[1]?.content[0]).toEqual({ type: "thinking", thinking: "hmm", signature: "sig123" });
+        expect(body.messages[1]?.content[1]?.type).toBe("tool_use");
+      },
+    );
+  });
+
+  test("thinking level sets an enabled budget clamped below max_tokens", async () => {
+    await withServer(
+      () =>
+        sseResponse([
+          'event: message_start\ndata: {"type":"message_start","message":{"usage":{"input_tokens":1}}}',
+          'event: message_stop\ndata: {"type":"message_stop"}',
+        ]),
+      async (baseUrl, captured) => {
+        const provider = createAnthropicProvider({
+          name: "test-anthropic",
+          baseUrl,
+          apiKey: "k",
+          promptCache: true,
+        });
+        await collect(provider, { ...sampleRequest(), maxOutputTokens: 8192, thinking: "medium" });
+        await collect(provider, { ...sampleRequest(), maxOutputTokens: 8192, thinking: "high" });
+        await collect(provider, { ...sampleRequest(), maxOutputTokens: 2000, thinking: "high" });
+        await collect(provider, { ...sampleRequest(), maxOutputTokens: 8192, thinking: "off" });
+        const medium = captured[0]?.body as { thinking?: unknown };
+        expect(medium.thinking).toEqual({ type: "enabled", budget_tokens: 4096 });
+        expect((captured[1]?.body as { thinking?: { budget_tokens: number } }).thinking?.budget_tokens).toBe(7168);
+        expect((captured[2]?.body as Record<string, unknown>).thinking).toBeUndefined();
+        expect((captured[3]?.body as Record<string, unknown>).thinking).toBeUndefined();
+      },
+    );
+  });
+
   test("parses text, tool use, stop reason, usage, and sends a cached system block", async () => {
     await withServer(
       () =>
@@ -369,6 +460,7 @@ describe("real adapter through the loop", () => {
             logger: createLogger({ level: "error", write: () => undefined }),
             provider,
             ask: async () => "allow_once",
+            modelLimits: h.modelLimits,
           });
           const result = await runner.run({ sessionId, text: "hi", signal: new AbortController().signal });
           expect(result.stopReason).toBe("error");

@@ -19,6 +19,7 @@ export interface ReviewDeps {
   db: Db;
   session: Session;
   config: Config;
+  maxOutputTokens: number;
   provider: Provider;
   reviewModel: string;
   reviewProviderName: string;
@@ -261,7 +262,7 @@ export async function runCombinedReview(deps: ReviewDeps): Promise<ReviewOutcome
     system: buildReviewSystem(deps.config, deps.skills.list(), snapshot),
     messages: [{ role: "user", text: transcript }],
     tools: [],
-    maxOutputTokens: deps.config.agent.max_output_tokens,
+    maxOutputTokens: deps.maxOutputTokens,
     sessionId: deps.session.id,
   };
   const assistant = await streamAssistant(deps.provider, request, deps.signal);

@@ -1,4 +1,5 @@
 import { describe, expect, test } from "bun:test";
+import { realpathSync } from "node:fs";
 import { readFile } from "node:fs/promises";
 import * as path from "node:path";
 import type { Provider, ProviderEvent, StreamRequest } from "../src/providers/types.ts";
@@ -174,6 +175,7 @@ describe("delegate tool", () => {
       expect(asked[0]?.tool).toBe("bash");
       expect(asked[0]?.label).toBe("helper");
       expect(asked[0]?.chatKey).toBe("cli:default");
+      expect(asked[0]?.scope).toBe(realpathSync(h.paths.workspaceDir));
       expect(asked[0]?.args.command).toBe("touch denied.txt");
 
       const helper = h.db.query("SELECT id FROM sessions WHERE kind = 'helper'").get() as { id: string };

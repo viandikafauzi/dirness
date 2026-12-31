@@ -311,7 +311,7 @@ Ask Dika with options before adding any of these.
 
 ## D29 — v1 clarifications chosen during spec review
 
-**Status:** Accepted as proposed defaults. **By:** proposed default (reported in the Phase 0 summary; supersede with a new entry if any turns out wrong).
+**Status:** Accepted as proposed defaults. **By:** proposed default (reported in the Phase 0 summary; supersede with a new entry if any turns out wrong). The thinking-never-sent-back bullet is superseded by D46 for signed Anthropic thinking blocks.
 
 **Decision:** Where the spec was ambiguous, v1 does this:
 
@@ -520,3 +520,166 @@ Ask Dika with options before adding any of these.
 - `dirness sessions list` prints one line per session sorted by last activity desc: `id=… source=… kind=… entries=… bytes=… last=YYYY-MM-DD HH:MM binding=…|- title="…"` (`no sessions` when empty). `sessions delete <id>` removes the row (cascade entries/FTS, bindings) and the `tool-output/<id>` folder; unknown id exits 1. `sessions rename` needs an id and a non-empty title. `dirness grants list` prints `key=… tool=… payload=<JSON string> created=…` (`no grants` when empty); `revoke <key|all>` prints how many were revoked, exit 1 for an unknown key. `dirness memory show` prints `## MEMORY.md (N/cap chars)`, the content or `(empty)`, a blank line, then `USER.md`.
 - CLI state commands (`sessions`, `grants`, `skills`, `chat`, `run`) ensure the home dirs and open the database; usage errors exit 2, missing ids exit 1.
 - `dirness run` awaits `reviewIfDue` after printing its reply (a one-shot process would otherwise lose the review). CLI `run` and `chat` build the review provider and secret-value list through `cli/runtime.ts` (`reviewProviderFor`, `secretValuesFor`).
+
+## D43 — Interactive TUI is the default local interface
+
+**Status:** Accepted. **By:** Dika (2026-12-31 feedback: "typing dirness should enter the dirness chat", "let's use TUI"). The header stats layout is updated by D51.
+
+**Decision:**
+
+- `dirness` with no arguments enters interactive chat (`dirness chat` is the same entry point). On a TTY (stdin and stdout) it runs a full-screen TUI; when either stream is not a TTY (pipes, scripts, tests injecting `readLine`) it runs the existing line REPL unchanged.
+- The TUI is built in-process with zero dependencies: `platform/terminal.ts` handles raw mode, alternate screen, SIGWINCH and output; `cli/keys.ts` parses raw key chunks; `cli/tui-render.ts` is a pure renderer producing exactly `rows` styled lines; `cli/tui.ts` is the `TuiSession` state machine plus `runTui`, sharing `cli/chat-runtime.ts` with the line REPL.
+- Layout: a reverse-video header shows `dirness <version> · provider/model · ctx <context_window> · think <thinking> · <workspace directory> · cli:<session>` optionally followed by `YOLO`; narrow terminals drop version/session and left-truncate the directory with `…` so the tail stays visible. Below is the wrapped transcript (`you:` / `dirness:` blocks, `[tool]` lines, dim system lines, red errors), then a bordered input box with a block cursor and a one-line footer (status + key hints). An approval replaces the area above the input with a box showing tool, `dir`, command/args and `y allow once · a always allow (this dir) · n deny`.
+- Keys: printable UTF-8 characters, Enter sends, Backspace/Delete, arrows, Home/End, Ctrl+A/E/U/K/W edit the line; Ctrl+C aborts the active turn or exits when idle; Esc aborts the active turn; Ctrl+D exits on empty input. Messages typed while a turn is active queue FIFO (slash commands still run immediately). Exiting aborts the active turn and waits for its partial message to be stored before returning.
+- `/config` with no arguments opens the settings panel (↑/↓ select, Enter edits, Esc closes) backed by the same `setConfigValue` as `/config <key> <value>`.
+
+**Rejected:** a TUI dependency (keeps runtime deps at zero and idle memory flat); replacing the line REPL for pipes/tests; building the TUI in the web app (web is not the focus now).
+
+## D44 — `--yolo` skips the approval gate
+
+**Status:** Accepted. **By:** Dika (2026-12-31 feedback: "we need to have yolo flag to allow everything").
+
+**Decision:** `--yolo` is accepted by `dirness` / `dirness chat`, `dirness run`, and `dirness serve`. With yolo on, `TurnRunner` constructs its `ApprovalGate` with `yolo: true`; `ApprovalGate.request` returns `allow_once` before any grant lookup, pending row, ask call, or grant write. Every gated tool (bash, schedule create, skill delete, helper bash) runs without a prompt. The TUI header shows a `YOLO` badge. `tools.bash.approval = "never"` remains the persisted config-level equivalent; `--yolo` is a per-invocation override and is never written to config.
+
+**Rejected:** treating `always` as auto-approve (it would persist grants the user never chose); hiding yolo from the TUI header.
+
+## D45 — "Always allow" grants are directory-scoped per tool
+
+**Status:** Accepted. **By:** Dika (2026-12-31 feedback: "if I allow in this project e.g. bash call, it should be always allow in that dir. will re-ask if directory in different, just like pi"). **Supersedes:** the exact-payload grant scope in D18 and D27.
+
+**Decision:**
+
+- Every approval request carries `scope` = the real path of the turn's workspace directory. An `always` decision stores one grant `(tool, payload = scope)` in `grants`; any later call of that tool in that workspace directory skips the prompt, regardless of command string or schedule spec. A different workspace directory asks again. This is uniform across `bash`, `schedule` create, `skill_manage` delete, and helper `bash` (helpers share the parent's scope).
+- Pending approvals carry `scope`; CLI prompts show `dir: <scope>` and `[a] always (this dir)`; Telegram approval text includes `dir: <scope>` and the decided message says `approved (always allow in this dir)`; `grants list` shows the directory as the payload. Existing pre-D45 exact-payload grants no longer match; clear them with `dirness grants revoke all`.
+- `ApprovalGate` gives each pending approval a derived `AbortSignal` that aborts on turn abort and on approval timeout, so gateways can clear their prompt in both cases.
+
+**Rejected:** exact command/spec grants (the reported problem: always vs once looked identical for bash); per-command prefix grants (ambiguous); session-only grants (not durable); per-tool config allowlists.
+
+## D46 — `agent.thinking` reasoning level
+
+**Status:** Accepted as proposed default. **By:** proposed default (requested "thinking level" in the TUI/config). **Supersedes:** the thinking-replay clause of D29 for signed Anthropic thinking blocks.
+
+**Decision:** New config key `agent.thinking` = `off | low | medium | high`, default `off`, validated by the loader and shown in `config.example.toml`. `buildRequest` attaches `thinking` to `StreamRequest` only when not `off`. The OpenAI-compatible adapter sends `reasoning_effort: <level>`; the Anthropic adapter sends `thinking: {type: "enabled", budget_tokens}` with budget `min({low: 1024, medium: 4096, high: 8192}, max_tokens - 1024)` only when that budget is at least 1024 (Anthropic requires `max_tokens > budget_tokens`). Anthropic `thinking_delta` text and `signature_delta` are stored on the assistant entry (`thinking`, `thinkingSignature`) and replayed as a leading `thinking` block before tool use, which Anthropic requires for extended thinking with tools; this supersedes the "thinking never sent back" clause of D29 for Anthropic signed thinking blocks only (OpenAI `reasoning_content` is still not replayed). Compaction and review calls omit thinking. The TUI header shows `think <level>`; `/config thinking <level>` changes it live and persists it.
+
+**Rejected:** provider-specific config keys; defaulting to a non-off level (providers that reject reasoning fields would break); enabling Anthropic thinking without replaying signed blocks (Anthropic rejects the next tool-loop request).
+
+## D47 — `/config` slash command edits live settings
+
+**Status:** Accepted. **By:** Dika (2026-12-31 feedback: "add slash config on TUI to change configs on the fly").
+
+**Decision:** `/config` is a shared built-in command (`config` added to the reserved command names). No arguments lists editable settings; `/config <key>` shows one; `/config <key> <value>` validates, persists to `config.toml` through a line-based TOML patch that preserves comments and other keys (`config/toml-edit.ts`, written atomic mode 0600), then mutates the live `Config` object. Accepted keys are the dotted path or the short name: `agent.model` / `model`, `agent.context_window` / `context_window`, `agent.max_output_tokens` / `max_output_tokens`, `agent.thinking` / `thinking`, `tools.bash.approval` / `approval`. The loop reads model, context window, max output tokens, thinking, bash approval, and review model/provider from the live config each turn, so changes apply without a restart. Provider profile/secret changes are not editable here (edit config.toml/secrets.toml and restart). The TUI `/config` panel calls the same `setConfigValue`.
+
+**Rejected:** rewriting the whole TOML file (loses comments/order); requiring a restart; editing providers or secret values from chat.
+
+## D48 — Interactive `dirness serve` setup
+
+**Status:** Accepted. **By:** Dika (2026-12-31 feedback: "dirness serve should set up the whole thing and ask for things if it's not there yet in the config/secret").
+
+**Decision:** When `dirness serve` runs with stdin and stdout both TTYs, it first calls `ensureServeSetup`, which asks only for missing pieces and makes no changes/network calls when everything is present:
+
+- Provider: if the agent provider profile names an `api_key` secret absent from env and `secrets.toml`, prompt and write it to `secrets.toml` (0600).
+- Web: if enabled and its token secret is missing, generate a 32-byte base64url token, store it as the configured secret, and print it once so it can be pasted into the web page.
+- Telegram: if enabled, prompt for the bot token when missing (validate via `getMe`; up to 3 tries; empty skips and writes `[telegram] enabled = false`; a valid token is saved and re-enables Telegram). If `allow_users` is empty, ask the user to send a private message to the bot and press Enter (discover the first private message's `from.id` via `getUpdates` for up to 20 s) or type their numeric id; save `[id]` to `config.toml`.
+- It never echoes the provider key or bot token. `--setup` requires a TTY (exit 2 otherwise) and forces the Telegram prompt even when `telegram.enabled = false`. `--yolo` on serve passes yolo to every turn. Non-TTY behavior is unchanged: missing enabled-gateway secrets still exit 2 naming the secret.
+
+**Rejected:** a separate `dirness setup` command as the only path; prompting from systemd/non-TTY; storing token values in config.
+
+## D49 — Telegram approval messages edit in place on decision
+
+**Status:** Accepted. **By:** Dika (2026-12-31 feedback: "telegram bot should change the message once it's approved/rejected").
+
+**Decision:** The Telegram gateway records each approval's `message_id` and text. On a decision from inline buttons, `/approve`/`/deny`, turn abort, approval timeout (via the derived approval signal), or server stop, it calls `editMessageText` with the original text plus `\n\n→ <outcome>` and an empty inline keyboard. Outcome labels: `approved (allow once)`, `approved (always allow in this dir)`, `denied`, `denied (expired)`, `cancelled (expired or stopped)`, `cancelled (server stopped)`. Edit failures log `telegram_edit_failed` and never block the decision or turn. The approval message text includes `dir: <scope>` when available.
+
+**Rejected:** sending a second message (leaves stale buttons); deleting the approval message (loses the audit trail); editing only on callback but not on timeout/abort.
+
+## D50 — `dirness update` and `dirness uninstall`
+
+**Status:** Accepted. **By:** Dika (2026-12-31 feedback: "add dirness update and dirness uninstall").
+
+**Decision:**
+
+- `dirness update [--version <tag>]` is an explicit manual update, not auto-update (D20 still stands). It uses the same release assets and URL rules as `install.sh`: `DIRNESS_RELEASE_BASE` wins when set (mirrors/tests), otherwise a `--version` tag selects `releases/download/<tag>` and no tag selects `releases/latest/download`; assets are `dirness-linux-arm64` and `dirness-linux-arm64.sha256`. The binary SHA-256 is verified before use, then the bytes are staged next to the target as `.dirness.new.<id>` (mode 0755), executed with `--version` to prove the download runs on this machine, and atomically renamed over the running executable (`process.execPath`). It refuses non-Linux/non-arm64 hosts (exit 2) and refuses when `process.execPath` is `bun` (source run, exit 1). Any download/checksum/verify/rename failure exits 1, removes the staging file, leaves the installed binary untouched, and prints `dirness update: <reason>`. Config, secrets, and data are never touched by update.
+- `dirness uninstall [--yes] [--keep-data]` removes the installed binary (`process.execPath`; skipped with a note when running from `bun`) and the runtime home (`DIRNESS_HOME`, including config, secrets, database, sessions, skills, memory). On a TTY it asks `Remove <paths>? [y/N]`; non-interactive runs require `--yes` (exit 2 otherwise); declining prints `cancelled` and exits 1 with nothing removed. `--keep-data` removes only the binary. It refuses when the runtime home resolves to `/` or `$HOME` (exit 1, nothing removed). It never runs `sudo` or edits systemd; after removing a binary it prints the `systemctl disable --now dirness && rm /etc/systemd/system/dirness.service` cleanup command.
+
+**Rejected:** silent background auto-update (D20, unattended restarts); invoking `install.sh` from the binary via a shell (needs curl/sh and bypasses in-process tests); deleting data without confirmation or `--yes`; removing a `bun` executable on source runs; editing systemd units as root from the binary.
+
+## D51 — TUI context gauge and TPS stats
+
+**Status:** Accepted. **By:** Dika (2026-12-31 feedback: "add TPS stats", "also add total token in current context window. so user know how far they are from auto compaction"). **Updates:** the header layout in D43.
+
+**Decision:**
+
+- Context gauge: the header shows `ctx <used>/<window> · auto <budget>`. `used` is the scaled token estimator of the next prompt (`estimateRequestTokens(buildRequest(...)) * TokenScale` over the active branch), the same rule `prepareRequest` uses to decide compaction; `budget` is `contextBudgetTokens(config)` = `floor(context_window * max_context_ratio) - max_output_tokens`. It refreshes at session start (existing binding), after each turn, after slash commands, and after `/config` edits. Token counts display as `12.4k`, `98.3k`, `1M`. On narrow terminals the `auto` segment is dropped before the thinking level, and version/session drop first; the directory tail always stays.
+- TPS: `TurnRunner` measures wall time around each `streamAssistant` call that reports output tokens and sums it into `TurnResult.generationMs`; `TurnResult` also carries the `context` snapshot. After a normal turn the TUI footer shows `tokens <in> in / <out> out · <tps> tok/s` (`tok/s` is output tokens divided by summed model streaming time, excluding tool and approval time; omitted when either number is zero).
+- `TurnRunner.contextUsage(sessionId)` exposes the same snapshot for startup and refresh. No database schema change.
+
+**Rejected:** estimating TPS from streamed character deltas (provider usage is authoritative); including tool/approval time in TPS (distorts generation speed); showing only the configured window without the compaction threshold (users could not see how close auto-compaction is).
+
+## D52 — Slash aliases and Telegram `/restart`
+
+**Status:** Accepted. **By:** Dika (2026-12-31 feedback: "i need is new, compact, model, thinking/reasoning (both should point to same function), quit/exit. and restart for telegram to restart the service remotely, not the machine").
+
+**Decision:**
+
+- Shared built-in commands now include `/model [name]` (reads/sets `agent.model`), `/thinking [level]` and `/reasoning [level]` (both call the same `applyConfigSetting("agent.thinking")` function), `/exit` and `/quit` (listed by `/help`; leave the local chat and return a local-only notice from Telegram). `/model` and the thinking aliases reuse `/config`'s `setConfigValue` path: validate, patch `config.toml`, apply live, so they work in TUI, line chat, and Telegram when `configFile` is available. All new names are reserved against extension collisions.
+- `/restart` works only in a host that supplies `CommandContext.restartService` (Telegram under `dirness serve`). `executeSlashCommand` returns `restarting dirness service…` with `restart: true`; Telegram sends that reply first, then calls `onRestartRequested`. `cmdServe` waits for the outcome, stops the serve handle cleanly, then:
+  - under systemd (`INVOCATION_ID` or `JOURNAL_STREAM` present) exits with code 1 so the unit's `Restart=on-failure` starts a fresh process (loading a new binary/config);
+  - otherwise spawns a detached copy of this program (`selfCommand()`, detached stdio) and exits 0.
+  It restarts only the dirness service, never the machine. TUI/line chat reply `restart is only available in dirness serve (Telegram)`.
+
+**Rejected:** rebooting or rebooting via systemctl; running sudo/systemctl from the service; an in-process reload that would miss a newly updated binary; restarting before the Telegram reply is delivered.
+
+## D53 — TUI `/model` picker queries the provider's `/models`
+
+**Status:** Accepted. **By:** Dika (2026-12-31 feedback: "slash model should open the model picker. and we should do query to opencode since i'm not enabling every model").
+
+**Decision:**
+
+- Model listing lives in `providers/network.ts`: `listProviderModels(profile, apiKey)` sends `GET <base>/models` with the same auth headers as `doctor --network` (Bearer for OpenAI-compatible profiles including opencode, plus `x-opencode-session` affinity; `x-api-key` + `anthropic-version` for Anthropic), a 10s timeout, and key sanitization in errors. It parses OpenAI `{ data: [{ id }] }`, `{ models: [...] }`, and bare arrays, dedupes and sorts ids, and returns `no models returned` for empty lists. `listAgentModels(config, secrets)` resolves the active `agent.provider` profile and its secret name before calling it.
+- `cmdChat` injects `listModels: () => listAgentModels(config, store)` into `ChatRuntime`; `startServe` injects the same into `TelegramGateway`; tests inject stubs. In the TUI, `/model` with no arguments opens a `model` panel that shows `loading models…`, then the provider list with the active model marked `(current)`. Up/Down/Home/End move the selection through a scrolling window; Enter saves the choice through `setConfigValue` (updates `config.toml` live) and closes; Esc closes and invalidates a pending load. Errors render inside the panel. In Telegram, `/model` with no arguments sends an inline keyboard (one button per model, capped at 90 shown, current marked `✓`); clicking answers `model set: <name>`, saves through `setConfigValue`, edits the picker message, and expires the per-chat choice list. `/model <name>` remains a direct set in every interface; `--model` is not added.
+- Model listing only runs when the picker opens, never at startup. No model catalog is stored.
+
+**Rejected:** a hardcoded or config-limited model list; querying every provider profile instead of the active one; making `/model` require network access for direct sets; caching results across process runs.
+
+## D54 — Web chat parity with the TUI (mobile viewport)
+
+**Status:** Accepted. **By:** Dika (2026-12-31: "before bumping, can you open the web UI from device with mobile viewport? I want to see how it look like first. it should more or less have the same information as the TUI").
+
+**Decision:**
+
+- `GET /api/status` (bearer-gated) returns `version`, `provider`, `model`, `thinking`, `workspace`, `contextWindow`, `budgetTokens`, `context: { usedTokens, budgetTokens, contextWindow }`, `sessionId`, `bindingSessionId`, and `yolo`. An optional `?session=<id>` computes context for that session via `runner.contextUsage`; otherwise it uses the `web:main` binding. With no session it returns used 0 at the configured window/budget. `WebGatewayOptions.yolo` is passed from `startServe`.
+- `turn_end` events now carry `generationMs` and `context` (same values as `TurnResult`), so gateways can show tokens/s and live context without another request. The web chat header mirrors the TUI header: `dirness <version>`, `provider/model`, `ctx <used>/<window> · auto <budget>`, `think <level>`, `dir <workspace>`, `session <id>`, and a `YOLO` badge when active. The status footer shows `turn active…` during streaming, then `tokens <in> in / <out> out · <tps> tok/s`; the approval card shows label, queued count, and `dir: <scope>`.
+- Mobile layout: `viewport-fit=cover`, flex column filling `100dvh`, safe-area bottom padding, horizontally scrollable tab row, touch-sized controls, no horizontal overflow at 390x844. On load the chat restores the session bound to `web:main` so the transcript is not blank. Auth view is visible when `.hidden` is removed (`.auth` display fix). Static assets stay dependency-free with no external URLs.
+- Preview verification uses the real `web/` files with a mock API at 390x844 in headless Chromium; backend behavior is covered by web gateway tests.
+
+**Rejected:** a separate mobile-only page; duplicating the context estimator in browser JS; hiding status info on phones; adding polling/SSE just for status (the status endpoint plus turn_end context is enough).
+
+## D55 — TUI chat style, numbered approval selection, `/yolo`, cache hit rate
+
+**Status:** Accepted. **By:** Dika (2026-12-31: "remove the you and dirness; made it chat style. my prompt is on the right, What your reply and all the tool calls is happening on the left; approval should record the keyboard on input, no need for pressing enter; approval should also be selectable by using number, tart from 1; approval should be allow to be selected using arrow and enter key; add slash yolo command, this should available in telegram as well. it's a yolo toggle, off by default" + "add cache hit rate on percentage using XX.X% style next to TPS").
+
+**Decision:**
+
+- TUI transcript drops the `you:` / `dirness:` speaker labels. User blocks are right-aligned bubble blocks (max 78% width, 2-col margin, cyan bold); assistant text is left-aligned with a 2-col margin; tool lines remain left `[tool] <name> ...`; system/error lines stay left. The framing is purely presentational; stored messages do not change.
+- Approval panel lists three numbered choices: `1 Allow once`, `2 Always allow (this dir)`, `3 Deny`. Pressing `1`/`2`/`3` resolves immediately without Enter (as do `y`/`a`/`n`); Up/Down (also Left/Right/Home/End) move the highlighted selection and Enter confirms it; Esc denies; Ctrl+C denies and aborts. Selection starts on `Allow once`; single-key input is handled by the approval panel, never typed into the input box.
+- `/yolo` is a shared built-in command (`/yolo` toggles; `/yolo on|off` sets) wired to a live in-memory `ApprovalGate` toggle via `TurnRunner.setYolo/toggleYolo`; default off (except `--yolo`), not persisted to config, resets on restart. Available in TUI, line REPL, and Telegram `/yolo`; TUI header shows `YOLO` live. `yolo` is a reserved extension command name.
+- The TUI footer is `tokens <in> in / <out> out · <tps> tok/s · cache hit XX.X%` (tokens/s omitted when unmeasurable; cache hit rate = `cacheReadTokens / inputTokens * 100`, clamped 0-100, one decimal, `0.0%` when input tokens is zero). `turn_end` events now carry `usage.cacheReadTokens` so the web app shows the same footer stat.
+- `/api/status` now reads YOLO through a live `yoloEnabled` callback (startServe passes `runner.yoloEnabled`), superseding the static-flag wiring described in D54.
+
+**Rejected:** background-color chat bubbles (not portable across terminals); requiring Enter for number keys; making `/yolo` persist across restarts; rebooting/restarting on `/yolo`; changing stored transcripts to embed alignment.
+
+## D56 — Model limits come from provider `/models`, not config
+
+**Status:** Accepted. **By:** Dika (2026-12-31: "why context_window is something configurable? and max output token too? that's not something user configurable right?" … "yes do that instead of what we're doing now. we do not need that. this is my personal harness. opencode-go already provide those values").
+
+**Decision:**
+
+- Remove `agent.context_window` and `agent.max_output_tokens` from `Config`, `createDefaultConfig`, the `config.toml` loader allowlist, `EDITABLE_SETTINGS`/`/config`, and `config.example.toml`. Legacy `agent.context_window`/`agent.max_output_tokens` keys in existing files are accepted and ignored (no validation, no effect) so existing homes boot; `/config` rejects them as unknown settings.
+- `ProviderModelList` now parses and carries per-model limits in `limits?: Record<string, ModelLimits>` where `ModelLimits = {contextWindow, maxOutputTokens}`. Opencode's `limit: { context, output }` is the primary shape; common OpenAI-compatible fallbacks (`limit.context_length`/`max_output_tokens`, top-level `context_length`/`max_output_tokens`/`max_completion_tokens`, `top_provider.max_completion_tokens`) are also read. Both numbers must be positive integers; entries missing either carry no limits.
+- A new `providers/model-limits.ts` owns `ModelLimits`, `ModelLimitsError`, `resolveListedModelLimits(provider, model, list)` and `lookupModelLimits`. Missing limits, a missing model, or a failed listing is an explicit `ModelLimitsError`; no 128k/4096 fallback exists.
+- `TurnRunner` requires `modelLimits` (or a lazy `resolveModelLimits` for line REPL) and exposes `modelLimits`, `setModelLimits`, `ensureModelLimits`, `baseContextUsage`. All loop consumers (`contextBudgetTokens`, `keepRecentBudgetTokens`, compaction, helpers, review, `contextUsage`, request `max_tokens`) read these limits, not config. Summary output is capped by `min(context.summary_max_tokens, limits.maxOutputTokens)`.
+- Boot resolution: `startServe`, `cmdRun`, and interactive `cmdChat` fetch `/models` and resolve the active model before constructing the runtime (missing/unknown limits exit 2). Non-TTY line chat resolves lazily on first turn or on a `/model` change via the same resolver. Tests inject `modelLimits` through the harness/options.
+- Model changes resolve limits before saving: `/model <name>` and `/config model` use a command-context `resolveModelLimits` hook when the host has `listModels`; TUI/Telegram pickers carry each entry's limits from the listing and reject models without limits. Applying a model change calls `runner.setModelLimits(limits)` so the same live model change updates the header/status budget and next request immediately. Web `/api/status` and TUI header read runner limits; `/api/status` keeps the same fields.
+- Tests: `tests/models.test.ts` covers opencode limits and resolution errors; TUI/Telegram tests assert picker/direct model changes update `runner.modelLimits`; config tests assert legacy keys are ignored and `/config` rejects removed settings.
+
+**Rejected:** keeping configurable fallbacks (128k/4096); silently defaulting when the provider lacks limits; requiring restart after `/model`; fetching limits on every turn or storing them in `config.toml`; a provider-specific hardcoded model table.

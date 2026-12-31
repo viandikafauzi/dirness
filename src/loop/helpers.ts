@@ -3,6 +3,7 @@ import type { Config } from "../config/types.ts";
 import type { Logger } from "../platform/log.ts";
 import { isPathInside, joinPath, realPathOrNull, realPathSync, pathRelative } from "../platform/fs.ts";
 import type { Db } from "../platform/sqlite.ts";
+import type { ModelLimits } from "../providers/model-limits.ts";
 import type { Provider } from "../providers/types.ts";
 import { appendMessage, createSession, getActiveBranch, getSession } from "../sessions/store.ts";
 import type { ApprovalGate } from "../tools/approvals.ts";
@@ -17,6 +18,7 @@ import { streamAssistant } from "./stream.ts";
 export interface HelperRunDeps {
   db: Db;
   config: Config;
+  modelLimits: ModelLimits;
   paths: HomePaths;
   logger: Logger;
   provider: Provider;
@@ -77,6 +79,7 @@ async function runOneHelper(
           turnId: parentCtx.turnId,
           tool: approval.tool,
           args: approval.args,
+          scope: parentCtx.workspace,
           grantPayload: approval.grantPayload,
           label: "helper",
           chatKey: parentCtx.chatKey,
@@ -112,7 +115,7 @@ async function runOneHelper(
         systemPrompt,
         tools: deps.helperRegistry.schemas(),
         model: deps.config.agent.model,
-        maxOutputTokens: deps.config.agent.max_output_tokens,
+        maxOutputTokens: deps.modelLimits.maxOutputTokens,
         timezone: deps.config.agent.timezone,
       });
       const assistant = await streamAssistant(deps.provider, request, parentCtx.signal);

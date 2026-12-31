@@ -34,8 +34,7 @@ Edit `~/.dirness/config.toml`. This is a complete minimal configuration:
 [agent]
 provider = "opencode-go"
 model = "deepseek-v4.1-flash"
-context_window = 128000
-max_output_tokens = 4096
+thinking = "off"          # off | low | medium | high (optional; off omits reasoning fields)
 
 [providers.opencode-go]
 kind = "openai"
@@ -62,7 +61,7 @@ Every key not shown takes its default. `config.example.toml` lists every key wit
 
 ## 3. Add secrets
 
-Edit `~/.dirness/secrets.toml`. The installer created it with mode 0600. Put one line per secret name:
+You can fill `secrets.toml` by hand or let `dirness serve` ask for missing values interactively (section 6). For the manual path, edit `~/.dirness/secrets.toml`. The installer created it with mode 0600. Put one line per secret name:
 
 ```toml
 opencode_go = "your provider key"
@@ -88,11 +87,13 @@ Run one turn:
 dirness run --new "Reply with exactly: OK"
 ```
 
-Expect `OK` on stdout. For an interactive terminal session:
+Expect `OK` on stdout. For an interactive terminal session, run bare `dirness` (or `dirness chat`):
 
 ```bash
-dirness chat
+dirness
 ```
+
+On a terminal this opens the TUI: the header shows the model, model-derived context usage (`ctx used/window` and the auto-compaction threshold from the provider's `/models` metadata), thinking level, workspace directory, and session; type in the input box and press Enter. After a reply the footer shows token counts, tokens per second, and cache hit rate. `/model` (no arguments) queries the active provider's `/models` endpoint and opens a picker (↑/↓, Enter saves; selecting a model applies its provider-reported context window and output limit); `/config` opens live settings (model, thinking, bash approval) and saves changes to `config.toml`; `/help` lists commands; `/exit` leaves. `--yolo` skips all approval prompts. Piping stdin or stdout (scripts, tests) falls back to the plain line REPL. Context window and max output tokens are not config: dirness reads them from the provider listing and errors if a model has no limits.
 
 ## 5. Open the web app
 
@@ -106,19 +107,26 @@ Open `http://127.0.0.1:8787` and paste the `web` secret value into the token pan
 
 ## 6. Connect Telegram
 
-Start the process in the foreground to test both gateways:
+Run the process in the foreground on a TTY. Before booting, `dirness serve` asks only for what is still missing and writes it to `config.toml` / `secrets.toml`:
+
+- a missing provider API key (saved under the provider's `api_key` secret name);
+- a missing web token (generated and printed once, saved as the `web` secret);
+- a missing Telegram bot token from @BotFather (checked with `getMe`; press Enter to skip and disable Telegram);
+- a missing `telegram.allow_users`: send a private message to the bot, then press Enter (or type your numeric user id). The user id is saved to `config.toml`.
+
+If everything is already configured, it asks nothing and goes straight to the ready line:
 
 ```bash
 dirness serve
 ```
 
-Expect one ready line:
+To re-run the Telegram prompts later (including re-enabling a disabled Telegram), use `dirness serve --setup`. Expect one ready line:
 
 ```
 dirness 0.1.0 ready port=8787 telegram=on web=on skills=0 extensions=0 jobs=0
 ```
 
-Message your bot from the allowlisted account. Slash commands: `/status`, `/new`, `/compact`, `/stop`, `/skills`, `/learn`, `/help`. Tool approvals arrive as buttons labelled Allow once, Always allow, and Deny. Press Ctrl+C to stop the foreground process.
+Message your bot from the allowlisted account. Slash commands: `/status`, `/new`, `/compact`, `/model`, `/thinking`, `/reasoning`, `/stop`, `/skills`, `/learn`, `/config`, `/yolo`, `/restart`, `/help`. `/model` with no argument queries the active provider's `/models` endpoint and sends an inline keyboard picker (`✓` marks the current model); `/model <name>` sets it directly. `/yolo` toggles approval bypass live (off by default; not persisted). Tool approvals arrive as buttons labelled Allow once, Always allow, and Deny, with the workspace directory shown. "Always allow" allows that tool in that workspace directory from then on, and a different workspace directory asks again. After you choose (or after a timeout/stop), the approval message is edited in place to show the outcome and the buttons are removed. Press Ctrl+C to stop the foreground process. `/restart` restarts the dirness service remotely (not the machine): under systemd it exits and the unit restarts it; in a manual run it launches a fresh copy of the binary.
 
 ## 7. Run dirness as a service
 
@@ -135,11 +143,20 @@ journalctl -u dirness -f
 
 Edit the unit first if you changed `DIRNESS_HOME` or installed the binary somewhere other than `~/.local/bin`.
 
+The service runs without a TTY, so `dirness serve` does not prompt there: run `dirness serve` once interactively (or fill `config.toml` and `secrets.toml` by hand) before enabling the unit, or the service exits 2 naming the missing secret.
+
 Look for the ready line in the journal. The unit restarts on failure and stops the scheduler, both gateways, and the active turn on SIGTERM.
 
-## 8. Update
+## 8. Update and uninstall
 
-Rerun the install one-liner, then restart the service:
+Update the installed binary in place:
+
+```bash
+dirness update
+sudo systemctl restart dirness
+```
+
+`dirness update` downloads the latest Linux arm64 release, verifies its SHA-256, checks that the new binary runs, and replaces the installed executable atomically. Pin a tag with `dirness update --version v0.1.0`. It refuses to run on non-arm64 hosts and when invoked through `bun` from a source checkout. Config, secrets, and data are never touched. You can still rerun the install one-liner instead:
 
 ```bash
 curl -fsSL https://raw.githubusercontent.com/viandikafauzi/dirness/main/install.sh | sh
@@ -147,6 +164,21 @@ sudo systemctl restart dirness
 ```
 
 Database migrations are forward-only and run when the binary opens the database. Do not downgrade the binary after a newer one has migrated the database.
+
+To uninstall:
+
+```bash
+dirness uninstall              # asks to confirm; removes the binary and ~/.dirness
+dirness uninstall --keep-data  # remove only the binary
+```
+
+In scripts (non-interactive) pass `--yes`. Uninstall removes `~/.dirness` including config, secrets, sessions, skills, and memory, so back it up first if needed. If you ran dirness as a service, also stop it and remove the unit:
+
+```bash
+sudo systemctl disable --now dirness
+sudo rm /etc/systemd/system/dirness.service
+sudo systemctl daemon-reload
+```
 
 ## 9. Installer options
 
@@ -201,8 +233,10 @@ GitHub Actions checks that the tag matches the package version, runs `bun run ch
 
 | Symptom | Cause and fix |
 | --- | --- |
-| `fail secret <name> missing (...)` | Add the secret value to `~/.dirness/secrets.toml` or export `DIRNESS_SECRET_<NAME>`. |
+| `fail secret <name> missing (...)` | Add the secret value to `~/.dirness/secrets.toml`, export `DIRNESS_SECRET_<NAME>`, or run `dirness serve` on a TTY and answer the prompt. |
 | `must be mode 0600` | Run `chmod 600 ~/.dirness/secrets.toml`. |
+| `dirness serve: missing secret "telegram_bot" ...` under systemd | The service has no TTY to prompt. Run `dirness serve --setup` interactively, or add the secret by hand, then restart the unit. |
+| Always-allow still prompts after upgrading | Old exact-command grants do not match directory-scoped grants; run `dirness grants revoke all` and allow again in the new build. |
 | `HTTP 401: authentication rejected` from `doctor --network` | The provider is reachable and rejected the key. Check the secret value. |
 | `network telegram Unauthorized` | The bot token is invalid or revoked. Copy a fresh token from @BotFather. |
 | Web returns 401 | Paste the `web` secret value into the token panel, not the secret name. |

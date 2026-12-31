@@ -1,3 +1,4 @@
+import { setConfigValue } from "../config/edit.ts";
 import type { Config } from "../config/types.ts";
 import type { TurnRunner, TurnResult } from "../loop/run-turn.ts";
 import type { Logger } from "../platform/log.ts";
@@ -8,6 +9,8 @@ import { QueueFullError, type TurnService } from "./turn-service.ts";
 import type { PendingApproval } from "../tools/approvals.ts";
 import type { ApprovalDecision } from "../types.ts";
 import type { TurnEventSink } from "../loop/events.ts";
+import type { ProviderModelList } from "../providers/network.ts";
+import { lookupModelLimits, type ModelLimits } from "../providers/model-limits.ts";
 
 export interface TelegramUser {
   id: number;
@@ -24,7 +27,7 @@ export interface TelegramCallbackQuery {
   id: string;
   from?: TelegramUser;
   data?: string;
-  message?: { chat: { id: number } };
+  message?: { chat: { id: number }; message_id?: number };
 }
 
 export interface TelegramUpdate {
@@ -42,6 +45,12 @@ export interface TelegramGatewayOptions {
   logger: Logger;
   service: TurnService;
   runner: TurnRunner;
+  /** Path to config.toml for /config persistence. */
+  configFile?: string;
+  /** Called after /restart has been sent to the chat; requests a serve restart. */
+  onRestartRequested?: () => void;
+  /** Lists provider models for the Telegram /model picker. */
+  listModels?: () => Promise<ProviderModelList>;
   pollTimeoutSeconds?: number;
   typingIntervalMs?: number;
   pollErrorDelayMs?: number;
@@ -51,7 +60,18 @@ export interface TelegramGatewayOptions {
 interface PendingApprovalEntry {
   chatId: number;
   expiresAt: number;
-  resolve: (decision: ApprovalDecision) => void;
+  messageId?: number;
+  messageText: string;
+  settled: boolean;
+  outcomeLabel?: string;
+  edited?: boolean;
+  settle: (decision: ApprovalDecision, outcomeLabel: string) => void;
+}
+
+function decisionLabel(decision: ApprovalDecision): string {
+  if (decision === "allow_once") return "approved (allow once)";
+  if (decision === "always") return "approved (always allow in this dir)";
+  return "denied";
 }
 
 interface TelegramResponse {
@@ -116,6 +136,10 @@ export class TelegramGateway {
   private readonly logger: Logger;
   private readonly service: TurnService;
   private readonly runner: TurnRunner;
+  private readonly configFile: string | undefined;
+  private readonly onRestartRequested: (() => void) | undefined;
+  private readonly listModels: (() => Promise<ProviderModelList>) | undefined;
+  private readonly modelChoices = new Map<number, ProviderModelList>();
   private readonly pollTimeoutSeconds: number;
   private readonly typingIntervalMs: number;
   private readonly pollErrorDelayMs: number;
@@ -136,6 +160,9 @@ export class TelegramGateway {
     this.logger = options.logger;
     this.service = options.service;
     this.runner = options.runner;
+    this.configFile = options.configFile;
+    this.onRestartRequested = options.onRestartRequested;
+    this.listModels = options.listModels;
     this.pollTimeoutSeconds = options.pollTimeoutSeconds ?? 25;
     this.typingIntervalMs = options.typingIntervalMs ?? 4000;
     this.pollErrorDelayMs = options.pollErrorDelayMs ?? 1000;
@@ -161,8 +188,9 @@ export class TelegramGateway {
     this.pollController?.abort();
     for (const cancel of this.typing.values()) cancel();
     this.typing.clear();
-    for (const entry of this.pendingApprovals.values()) entry.resolve("deny");
+    for (const entry of [...this.pendingApprovals.values()]) entry.settle("deny", "cancelled (server stopped)");
     this.pendingApprovals.clear();
+    this.modelChoices.clear();
     if (this.pollTask !== null) {
       await this.pollTask.catch(() => undefined);
       this.pollTask = null;
@@ -264,15 +292,17 @@ export class TelegramGateway {
       }
       const [id, entry] = pending;
       if (Date.now() > entry.expiresAt) {
-        this.pendingApprovals.delete(id);
-        entry.resolve("deny");
+        entry.settle("deny", "denied (expired)");
         await this.sendReply(chatId, "no pending approval");
         return;
       }
       const decision: ApprovalDecision = baseName === "/approve" ? "allow_once" : "deny";
-      this.pendingApprovals.delete(id);
-      entry.resolve(decision);
+      entry.settle(decision, decisionLabel(decision));
       await this.sendReply(chatId, decision === "allow_once" ? "approved" : "denied");
+      return;
+    }
+    if (baseName === "/model" && args === "") {
+      await this.showModelPicker(chatId);
       return;
     }
 
@@ -291,9 +321,31 @@ export class TelegramGateway {
       turnActiveFor: (sessionId) => this.service.isActiveSession(sessionId),
       turnInfo: () => ({ active: this.service.isActive(), queueLength: this.service.queueLength() }),
       endSession: async (sessionId) => this.runner.emitSessionEnd(sessionId),
+      ...(this.configFile === undefined ? {} : { configFile: this.configFile }),
+      ...(this.listModels === undefined
+        ? {}
+        : {
+            resolveModelLimits: (model: string) =>
+              lookupModelLimits(this.config.agent.provider, model, this.listModels as () => Promise<ProviderModelList>),
+            setModelLimits: (limits: ModelLimits) => {
+              this.runner.setModelLimits(limits);
+            },
+          }),
+      ...(this.onRestartRequested === undefined
+        ? {}
+        : { restartService: () => this.onRestartRequested?.() }),
+      yoloEnabled: () => this.runner.yoloEnabled(),
+      setYolo: (enabled) => {
+        this.runner.setYolo(enabled);
+        return this.runner.yoloEnabled();
+      },
     };
     const result = await executeSlashCommand(line, ctx);
     if (result.output.length > 0) await this.sendReply(chatId, result.output.join("\n"));
+    if (result.restart === true) {
+      this.onRestartRequested?.();
+      return;
+    }
     if (result.run !== undefined) {
       this.startTurn({
         bindingKey,
@@ -303,6 +355,29 @@ export class TelegramGateway {
         forceReview: result.run.learn === true,
       });
     }
+  }
+
+  private async showModelPicker(chatId: number): Promise<void> {
+    const result =
+      this.listModels === undefined
+        ? { ok: false, models: [] as string[], error: "model listing is not available" }
+        : await this.listModels();
+    if (!result.ok) {
+      await this.sendReply(chatId, `could not load models: ${result.error ?? "unknown error"}`);
+      return;
+    }
+    if (result.models.length === 0) {
+      await this.sendReply(chatId, "no models returned");
+      return;
+    }
+    const models = result.models;
+    this.modelChoices.set(chatId, result);
+    const shown = models.slice(0, 90);
+    const text = shown.length < models.length ? `select a model (showing ${shown.length} of ${models.length}):` : "select a model:";
+    const inline_keyboard = shown.map((id, index) => [
+      { text: id === this.config.agent.model ? `✓ ${id}` : id, callback_data: `ms:${index}` },
+    ]);
+    await this.call("sendMessage", { chat_id: chatId, text, reply_markup: { inline_keyboard } });
   }
 
   private startTyping(chatId: number): void {
@@ -389,12 +464,17 @@ export class TelegramGateway {
       .catch((error) => this.logger.warn("review_failed", { error: this.sanitize(errorMessage(error)) }));
   }
 
-  private async sendApprovalMessage(request: PendingApproval, chatId: number): Promise<void> {
+  private approvalMessageText(request: PendingApproval): string {
     const lines = ["[dirness] approval needed", `tool: ${request.tool}${request.label === undefined ? "" : ` (${request.label})`}`];
     if (request.queued !== undefined && request.queued > 0) lines.push(`queued: ${request.queued}`);
+    if (request.scope !== undefined && request.scope !== "") lines.push(`dir: ${request.scope}`);
     if (typeof request.args.command === "string") lines.push(`command: ${request.args.command}`);
     else lines.push(`args: ${JSON.stringify(request.args)}`);
     lines.push("Allow once, Always allow, or Deny.");
+    return lines.join("\n");
+  }
+
+  private async sendApprovalMessage(request: PendingApproval, chatId: number, text: string): Promise<number | undefined> {
     const replyMarkup = {
       inline_keyboard: [
         [
@@ -404,10 +484,25 @@ export class TelegramGateway {
         ],
       ],
     };
-    await this.call("sendMessage", {
+    const result = await this.call("sendMessage", {
       chat_id: chatId,
-      text: lines.join("\n"),
+      text,
       reply_markup: replyMarkup,
+    });
+    return typeof result?.message_id === "number" ? result.message_id : undefined;
+  }
+
+  private editDecidedMessage(entry: PendingApprovalEntry): void {
+    if (entry.edited === true || entry.messageId === undefined || entry.outcomeLabel === undefined) return;
+    entry.edited = true;
+    const text = `${entry.messageText}\n\n→ ${entry.outcomeLabel}`;
+    void this.call("editMessageText", {
+      chat_id: entry.chatId,
+      message_id: entry.messageId,
+      text,
+      reply_markup: { inline_keyboard: [] },
+    }).catch((error) => {
+      this.logger.warn("telegram_edit_failed", { error: this.sanitize(errorMessage(error)) });
     });
   }
 
@@ -419,26 +514,37 @@ export class TelegramGateway {
       this.logger.warn("telegram_approval_bad_chat", { chat: request.chatKey ?? "" });
       return "deny";
     }
+    if (signal.aborted) return "deny";
+    const messageText = this.approvalMessageText(request);
     return new Promise<ApprovalDecision>((resolve) => {
-      let settled = false;
-      const finish = (decision: ApprovalDecision): void => {
-        if (settled) return;
-        settled = true;
-        this.pendingApprovals.delete(request.id);
-        signal.removeEventListener("abort", onAbort);
-        resolve(decision);
+      const onAbort = (): void => entry.settle("deny", "cancelled (expired or stopped)");
+      const entry: PendingApprovalEntry = {
+        chatId,
+        expiresAt: request.expiresAt,
+        messageText,
+        settled: false,
+        settle: (decision, outcomeLabel) => {
+          if (entry.settled) return;
+          entry.settled = true;
+          entry.outcomeLabel = outcomeLabel;
+          this.pendingApprovals.delete(request.id);
+          signal.removeEventListener("abort", onAbort);
+          resolve(decision);
+          this.editDecidedMessage(entry);
+        },
       };
-      const onAbort = (): void => finish("deny");
-      if (signal.aborted) {
-        resolve("deny");
-        return;
-      }
       signal.addEventListener("abort", onAbort, { once: true });
-      this.pendingApprovals.set(request.id, { chatId, expiresAt: request.expiresAt, resolve: finish });
-      void this.sendApprovalMessage(request, chatId).catch((error) => {
-        this.logger.warn("telegram_approval_send_failed", { error: this.sanitize(errorMessage(error)) });
-        finish("deny");
-      });
+      this.pendingApprovals.set(request.id, entry);
+      void this.sendApprovalMessage(request, chatId, messageText).then(
+        (messageId) => {
+          if (messageId !== undefined) entry.messageId = messageId;
+          this.editDecidedMessage(entry);
+        },
+        (error) => {
+          this.logger.warn("telegram_approval_send_failed", { error: this.sanitize(errorMessage(error)) });
+          entry.settle("deny", "denied (send failed)");
+        },
+      );
     });
   }
 
@@ -446,6 +552,50 @@ export class TelegramGateway {
     if (query.from === undefined || !this.allowUsers.has(query.from.id)) return;
     const data = query.data ?? "";
     const parts = data.split(":");
+    if (parts.length === 2 && parts[0] === "ms") {
+      const chatId = query.message?.chat.id;
+      const index = Number(parts[1]);
+      const choices = chatId === undefined ? undefined : this.modelChoices.get(chatId);
+      const model = choices !== undefined && Number.isInteger(index) ? choices.models[index] : undefined;
+      if (chatId === undefined || choices === undefined || model === undefined) {
+        await this.answerCallback(query.id, "model picker expired");
+        return;
+      }
+      const limits = choices.limits?.[model];
+      if (limits === undefined) {
+        await this.answerCallback(query.id, `provider did not report limits for ${model}`);
+        return;
+      }
+      if (this.configFile === undefined) {
+        await this.answerCallback(query.id, "config file path unavailable");
+        return;
+      }
+      const saved = await setConfigValue({
+        configFile: this.configFile,
+        config: this.config,
+        key: "agent.model",
+        rawValue: model,
+      });
+      if (!saved.ok) {
+        await this.answerCallback(query.id, saved.error ?? "could not save model");
+        return;
+      }
+      this.runner.setModelLimits(limits);
+      this.modelChoices.delete(chatId);
+      const messageId = query.message?.message_id;
+      if (messageId !== undefined) {
+        void this.call("editMessageText", {
+          chat_id: chatId,
+          message_id: messageId,
+          text: `model set: ${model}`,
+          reply_markup: { inline_keyboard: [] },
+        }).catch((error) => {
+          this.logger.warn("telegram_edit_failed", { error: this.sanitize(errorMessage(error)) });
+        });
+      }
+      await this.answerCallback(query.id, `model set: ${model}`);
+      return;
+    }
     if (parts.length === 3 && parts[0] === "ap") {
       const id = parts[1] as string;
       const decision = parts[2] as ApprovalDecision;
@@ -458,8 +608,7 @@ export class TelegramGateway {
         await this.answerCallback(query.id, "no pending approval");
         return;
       }
-      this.pendingApprovals.delete(id);
-      entry.resolve(decision);
+      entry.settle(decision, decisionLabel(decision));
       await this.answerCallback(query.id, decision === "deny" ? "denied" : "approved");
       return;
     }

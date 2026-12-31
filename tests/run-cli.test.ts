@@ -14,6 +14,10 @@ describe("cli run", () => {
       ok: true,
       value: { session: "work", newSession: true, prompt: "do it" },
     });
+    expect(parseRunArgs(["--yolo", "x"])).toEqual({
+      ok: true,
+      value: { session: "default", newSession: false, yolo: true, prompt: "x" },
+    });
     expect(parseRunArgs(["--session=other", "x"]).ok).toBe(true);
     expect(parseRunArgs([]).ok).toBe(false);
     expect(parseRunArgs(["--bogus", "x"]).ok).toBe(false);
@@ -33,6 +37,7 @@ describe("cli run", () => {
         logger,
         provider: h.provider,
         ask: async () => "allow_once" as const,
+        modelLimits: h.modelLimits,
         out: (line: string) => lines.push(line),
         err: (line: string) => errors.push(line),
         session: "default",

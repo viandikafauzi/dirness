@@ -26,6 +26,7 @@ interface AnthropicStreamEvent {
     type?: string;
     text?: string;
     thinking?: string;
+    signature?: string;
     partial_json?: string;
     stop_reason?: string | null;
   };
@@ -80,6 +81,15 @@ function toAnthropicMessages(messages: ProviderMessage[]): AnthropicMessage[] {
       push("user", [{ type: "text", text: message.text }]);
     } else if (message.role === "assistant") {
       const blocks: AnthropicBlock[] = [];
+      // Anthropic requires signed thinking blocks to be replayed before tool use.
+      if (
+        message.thinking !== undefined &&
+        message.thinking !== "" &&
+        message.thinkingSignature !== undefined &&
+        message.thinkingSignature !== ""
+      ) {
+        blocks.push({ type: "thinking", thinking: message.thinking, signature: message.thinkingSignature });
+      }
       if (message.text !== "") blocks.push({ type: "text", text: message.text });
       for (const call of message.toolCalls) {
         blocks.push({
@@ -120,6 +130,12 @@ function buildBody(options: AnthropicProviderOptions, request: StreamRequest): R
       description: tool.description,
       input_schema: tool.parameters,
     }));
+  }
+  if (request.thinking !== undefined && request.thinking !== "off") {
+    const budgets = { low: 1024, medium: 4096, high: 8192 } as const;
+    // Anthropic requires max_tokens > budget_tokens and budget_tokens >= 1024.
+    const budget = Math.min(budgets[request.thinking], request.maxOutputTokens - 1024);
+    if (budget >= 1024) body.thinking = { type: "enabled", budget_tokens: budget };
   }
   return body;
 }
@@ -196,6 +212,8 @@ async function* streamAnthropic(
           yield { type: "text_delta", delta: delta.text };
         } else if (delta?.type === "thinking_delta" && typeof delta.thinking === "string" && delta.thinking !== "") {
           yield { type: "thinking_delta", delta: delta.thinking };
+        } else if (delta?.type === "signature_delta" && typeof delta.signature === "string" && delta.signature !== "") {
+          yield { type: "thinking_signature", signature: delta.signature };
         } else if (
           delta?.type === "input_json_delta" &&
           typeof delta.partial_json === "string" &&

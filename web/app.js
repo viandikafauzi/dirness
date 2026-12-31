@@ -8,6 +8,8 @@
     sessions: [],
     currentSessionId: null,
     streaming: false,
+    status: null,
+    turnEnded: false,
   };
 
   function $(id) {
@@ -19,6 +21,83 @@
     if (className) node.className = className;
     if (text !== undefined && text !== null) node.textContent = String(text);
     return node;
+  }
+
+  function formatTokenCount(tokens) {
+    if (!isFinite(tokens) || tokens <= 0) return "0";
+    if (tokens < 1000) return String(Math.round(tokens));
+    if (tokens < 100000) return (tokens / 1000).toFixed(1).replace(/\.0$/, "") + "k";
+    if (tokens < 1000000) return Math.round(tokens / 1000) + "k";
+    return (tokens / 1000000).toFixed(2).replace(/\.?0+$/, "") + "M";
+  }
+
+  function formatTps(outputTokens, generationMs) {
+    if (!outputTokens || outputTokens <= 0 || !generationMs || generationMs <= 0) return null;
+    const tps = outputTokens / (generationMs / 1000);
+    return (tps >= 100 ? tps.toFixed(0) : tps.toFixed(1)) + " tok/s";
+  }
+
+  function formatCacheHitRate(cacheReadTokens, inputTokens) {
+    if (!cacheReadTokens || cacheReadTokens <= 0 || !inputTokens || inputTokens <= 0) return "0.0%";
+    const pct = Math.min(100, (cacheReadTokens / inputTokens) * 100);
+    return pct.toFixed(1) + "%";
+  }
+
+  function setTurnStatus(text, className) {
+    const target = $("turn-status");
+    if (!target) return;
+    target.textContent = text || "";
+    target.className = "turn-status" + (className ? " " + className : "");
+  }
+
+  function renderStatus() {
+    const status = state.status;
+    if (!status) return;
+    $("brand-version").textContent = status.version || "";
+    $("status-model").textContent = status.provider + "/" + status.model;
+    const context = status.context || {
+      usedTokens: 0,
+      budgetTokens: status.budgetTokens,
+      contextWindow: status.contextWindow,
+    };
+    $("status-context").textContent =
+      "ctx " + formatTokenCount(context.usedTokens) + "/" + formatTokenCount(context.contextWindow) +
+      " · auto " + formatTokenCount(context.budgetTokens);
+    $("status-thinking").textContent = "think " + status.thinking;
+    $("status-workspace").textContent = "dir " + status.workspace;
+    $("status-workspace").title = status.workspace;
+    $("status-session").textContent = "session " + (status.sessionId || "new");
+    const yolo = $("status-yolo");
+    if (status.yolo) yolo.classList.remove("hidden");
+    else yolo.classList.add("hidden");
+  }
+
+  async function loadStatus(sessionId) {
+    try {
+      const query = sessionId ? "?session=" + encodeURIComponent(sessionId) : "";
+      state.status = await api("/api/status" + query);
+      renderStatus();
+    } catch (error) {
+      if (error.message !== "unauthorized") $("status-model").textContent = "status unavailable";
+    }
+  }
+
+  function applyTurnEnd(context, usage, generationMs) {
+    if (context && state.status) {
+      state.status.context = context;
+      state.status.contextWindow = context.contextWindow;
+      state.status.budgetTokens = context.budgetTokens;
+      renderStatus();
+    }
+    if (usage) {
+      const tps = formatTps(usage.outputTokens, generationMs);
+      const cacheHit = formatCacheHitRate(usage.cacheReadTokens, usage.inputTokens);
+      setTurnStatus(
+        "tokens " + usage.inputTokens + " in / " + usage.outputTokens + " out" +
+          (tps ? " · " + tps : "") + " · cache hit " + cacheHit,
+        "",
+      );
+    }
   }
 
   function showError(target, message) {
@@ -70,8 +149,10 @@
       return;
     }
     showAuth(false);
-    if (view === "chat") loadSessions();
-    else if (view === "sessions") loadSessions();
+    if (view === "chat") {
+      loadSessions();
+      loadStatus(state.currentSessionId);
+    } else if (view === "sessions") loadSessions();
     else if (view === "skills") loadSkills();
     else if (view === "memory") loadMemory();
     else if (view === "usage") loadUsage();
@@ -85,6 +166,16 @@
       state.sessions = payload.sessions || [];
       renderSessionPicker();
       renderSessionsList();
+      if (!state.currentSessionId) {
+        const bound = state.sessions.find(function (session) {
+          return Array.isArray(session.bindings) && session.bindings.indexOf("web:main") >= 0;
+        });
+        if (bound) {
+          state.currentSessionId = bound.id;
+          renderSessionPicker();
+          loadMessages(bound.id);
+        }
+      }
     } catch (error) {
       if (error.message !== "unauthorized") showError($("auth-error"), error.message);
     }
@@ -182,6 +273,7 @@
     const box = $("messages");
     box.textContent = "";
     if (!sessionId) return;
+    loadStatus(sessionId);
     try {
       const payload = await api("/api/sessions/" + encodeURIComponent(sessionId));
       state.currentSessionId = sessionId;
@@ -209,7 +301,13 @@
   function renderApprovalCard(event) {
     const box = $("messages");
     const card = el("div", "approval");
-    card.appendChild(el("div", "approval-title", "approval needed: " + event.tool));
+    card.appendChild(el(
+      "div",
+      "approval-title",
+      "approval needed: " + event.tool + (event.label ? " (" + event.label + ")" : ""),
+    ));
+    if (event.queued && event.queued > 0) card.appendChild(el("div", "muted small", "queued: " + event.queued));
+    if (event.scope) card.appendChild(el("div", "approval-scope", "dir: " + event.scope));
     card.appendChild(el("pre", "approval-args", JSON.stringify(event.args || {}, null, 2)));
     const actions = el("div", "approval-actions");
     let done = false;
@@ -243,6 +341,8 @@
     const box = $("messages");
     if (event.type === "turn_start") {
       state.currentSessionId = event.sessionId;
+      loadStatus(event.sessionId);
+      setTurnStatus("turn active…", "active");
     } else if (event.type === "text_delta") {
       assistantBody.append(event.delta);
       box.scrollTop = box.scrollHeight;
@@ -258,6 +358,8 @@
     } else if (event.type === "error") {
       box.appendChild(el("div", "error", event.message));
     } else if (event.type === "turn_end") {
+      state.turnEnded = true;
+      applyTurnEnd(event.context, event.usage, event.generationMs);
       if (event.stopReason === "error" || event.stopReason === "aborted") {
         box.appendChild(el("div", "notice", "turn ended: " + event.stopReason));
       }
@@ -285,7 +387,9 @@
     box.scrollTop = box.scrollHeight;
 
     state.streaming = true;
+    state.turnEnded = false;
     $("send-button").disabled = true;
+    setTurnStatus("turn active…", "active");
     const toolLines = new Map();
     try {
       const body = { text: text };
@@ -336,6 +440,8 @@
     } finally {
       state.streaming = false;
       $("send-button").disabled = false;
+      if (!state.turnEnded) setTurnStatus("", "");
+      loadStatus(state.currentSessionId);
       loadSessions();
     }
   }
@@ -345,6 +451,8 @@
       const payload = await api("/api/sessions/new", { method: "POST", body: "{}" });
       state.currentSessionId = payload.sessionId;
       $("messages").textContent = "";
+      setTurnStatus("", "");
+      await loadStatus(payload.sessionId);
       await loadSessions();
     } catch (error) {
       if (error.message !== "unauthorized") alert(error.message);

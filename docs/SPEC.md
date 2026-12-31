@@ -49,7 +49,7 @@ Anything not in section 3 is still open and is not excluded silently. Known open
 - Any device other than the Pi 4B.
 - Images, audio, or video input and output.
 - Multiple model providers beyond the two built-in wire formats and extension-registered providers.
-- Additional built-in personas, themes, or a terminal UI.
+- Additional built-in personas or themes (a local TUI exists; see 5.3).
 - Cost estimation in dollars (v1 shows token counts only).
 
 When one of these matters, add a question and a `Dxx` entry before building it.
@@ -67,19 +67,25 @@ When one of these matters, add a question and a `Dxx` entry before building it.
 - Built-in commands, answered by the harness with no model call except `/learn`:
   - `/new` — end the binding's current session and start a fresh one on the next message.
   - `/compact` — run compaction now on the bound session.
+  - `/model [name]` — with no argument, query the active provider's `GET /models` (opencode included) and open a picker: a selectable panel in the TUI (`↑/↓`, Enter saves) and an inline keyboard in Telegram (`✓` marks current, clicking saves); with a name, resolve that model's context/output limits from `/models`, then set `agent.model` directly (saved live to config.toml; D52, D53, D56). Model limits are never config: they come from the provider listing (`limit.context`/`limit.output` etc.) and apply live with the model (D56).
+  - `/thinking [level]` and `/reasoning [level]` — show or change `agent.thinking`; both call the same function (D52).
   - `/stop` — abort the active turn in this chat.
   - `/status` — model, session id, active turn state, queue length, skill count, scheduled job count, version.
   - `/skills` — list skill names and descriptions.
   - `/approve` and `/deny` — answer the pending approval in this chat; inline buttons do the same.
   - `/learn <text>` — start a turn with the skill-writing instruction and keyword `text`, and mark the combined review due after it.
-- Approval requests use inline keyboard buttons: `Allow once`, `Always allow`, `Deny`.
+  - `/config [key] [value]` — list, show, or change a live setting (D47).
+  - `/yolo [on|off]` — toggle the process-wide approval bypass live; off by default, not persisted (D55; TUI, line REPL, Telegram).
+  - `/restart` — in `dirness serve` (Telegram), reply `restarting dirness service…` and restart the dirness service process only, not the machine (D52).
+  - `/exit` and `/quit` — leave the local chat; from Telegram they reply that exit is local-only (D52).
+- Approval requests use inline keyboard buttons: `Allow once`, `Always allow`, `Deny`. The message shows the tool, the workspace directory (`dir: ...`), and the full command/args. After the decision (button, `/approve`/`/deny`, timeout, abort, or stop) the message is edited in place to show the outcome and its keyboard is removed (D49).
 - Extension commands are invoked with the same `/name` syntax. An extension cannot register a name that collides with a built-in command; the collision is logged and the extension command skipped.
 
 ### 5.2 Web gateway
 
 - One HTTP server bound to `127.0.0.1:<port>` by default. Remote access is the owner's problem (SSH tunnel, Tailscale, reverse proxy). Binding to another address requires an explicit config value.
-- Static single page app at `/`: `index.html`, `app.js`, `style.css`, no build step, no framework, no external CDN. Assets are embedded in the binary.
-- API requires `Authorization: Bearer <web token>`. Auth is checked before routing.
+- Static single page app at `/`: `index.html`, `app.js`, `style.css`, no build step, no framework, no external CDN. Assets are embedded in the binary. The chat view is mobile-first with `viewport-fit=cover`, a horizontally scrollable tab row, and a TUI-style status header (`provider/model`, `ctx used/window · auto budget`, `think level`, workspace dir, session id, `YOLO`) plus a `turn active…` / `tokens N in / M out · T tok/s` footer (D54). On load it restores the `web:main` bound session.
+- API requires `Authorization: Bearer *** token>`. Auth is checked before routing. `GET /api/status[?session=<id>]` returns the TUI-header values and context estimate; `turn_end` events carry `generationMs` and `context` (D54).
 - `POST /api/chat` with `{sessionId?, text}` starts a turn or queues it. Response is HTTP 200 with `Content-Type: application/x-ndjson`, a stream of harness events until the turn ends:
   - `{"type":"turn_start","turnId":"...","sessionId":"..."}`
   - `{"type":"text_delta","delta":"..."}`
@@ -106,11 +112,14 @@ When one of these matters, add a question and a `Dxx` entry before building it.
 
 ### 5.3 Local CLI (development and operations)
 
-- `dirness serve` — run the always-on process: Telegram poller, web server, turn queue, scheduler.
-- `dirness run [--session <id>] [--new] "<prompt>"` — one turn on a local session (`cli:<id>`, default `cli:default`), print the final text to stdout; tool/approval prompts on stderr/stdin.
-- `dirness chat [--session <id>]` — minimal line REPL over the same loop for development (`cli:<id>`, default `cli:chat`). Plain lines run turns; assistant text streams to stdout; the banner, prompt, tool lines, errors, and approvals go to stderr. Built-in slash commands (`/new`, `/compact`, `/stop`, `/status`, `/skills`, `/learn`) plus `/title [text]` (show or set the bound session's title), `/help`, and `/exit` / `/quit`. An unknown `/name` prints an error and makes no model call.
+- `dirness` with no arguments enters interactive chat on a local session (the same entry point as `dirness chat`). On a TTY it runs the TUI; when stdin or stdout is not a TTY it runs the line REPL. `--yolo` skips every approval (D44).
+- `dirness serve [--yolo] [--setup]` — run the always-on process: Telegram poller, web server, turn queue, scheduler. On a TTY it first runs interactive setup for missing config/secret values (provider key, web token, Telegram bot token and allowed user; D48); `--setup` requires a TTY and also prompts for Telegram when it is currently disabled. Non-TTY runs keep the exit-2 behavior for missing enabled-gateway secrets.
+- `dirness run [--session <id>] [--new] [--yolo] "<prompt>"` — one turn on a local session (`cli:<id>`, default `cli:default`), print the final text to stdout; tool/approval prompts on stderr/stdin.
+- `dirness chat [--session <id>] [--yolo]` — interactive chat over the same loop (`cli:<id>`, default `cli:chat`). On a TTY the full-screen TUI shows a header with model, context usage (`ctx <used>/<window> · auto <compaction budget>`), thinking level, workspace directory, session id (and `YOLO` when active), a scrollable chat-style transcript (no `you:`/`dirness:` labels; user blocks right-aligned, assistant text and tool calls left-aligned, D55), an input box, and a status/hint footer; a completed turn's footer shows `tokens <in> in / <out> out · <tps> tok/s · cache hit XX.X%` (D51, D55); approvals appear as a numbered panel (`1`/`2`/`3` resolve immediately, arrows + Enter select, `y`/`a`/`n` shortcuts, `2` = always allow in this dir, D55) and `/config` with no arguments opens a settings panel. When stdin or stdout is not a TTY it is the minimal line REPL: plain lines run turns, assistant text streams to stdout, the banner, `dirness> ` prompt, tool lines, errors, and approval prompts go to stderr. Built-in slash commands (`/new`, `/compact`, `/model`, `/thinking`, `/reasoning`, `/stop`, `/status`, `/skills`, `/learn`, `/config`, `/yolo`, `/title`, `/help`, `/exit`/`/quit`); an unknown `/name` prints an error and makes no model call.
 - `dirness doctor [--network]` — version, `process.arch`, Bun version, config validity, secret presence, directory checks, SQLite integrity and schema version, skill count, extension count, scheduled job count; with `--network` also validates provider reachability and the Telegram token.
 - `dirness skills list` / `dirness skills show <name>`.
+- `dirness update [--version <tag>]` — download the latest (or tagged) release binary, verify its SHA-256, verify the staged binary runs, and atomically replace the installed executable; Linux arm64 only; refuses source (`bun`) runs; failures leave the binary untouched (D50).
+- `dirness uninstall [--yes] [--keep-data]` — confirm (or require `--yes` non-interactively), then remove the installed binary and runtime home; `--keep-data` keeps the home; refuses to remove `/` or `$HOME`; never edits systemd (D50).
 - `dirness memory show` — print `MEMORY.md` and `USER.md` with char counts against their caps.
 - `dirness sessions list` / `dirness sessions delete <id>` / `dirness sessions rename <id> <title>` — the list shows id, source, kind, entry count, data bytes, last activity, binding, and title.
 - `dirness grants list` / `dirness grants revoke <key|all>`.
@@ -201,7 +210,7 @@ All tools return a `ToolResult`: `{content: string, isError?: boolean, details?:
 - Environment is allowlisted: `PATH` (system dirs plus `~/.local/bin`), `HOME` = workspace root, `LANG`, and nothing else. `DIRNESS_*`, provider keys, Telegram token, and web token are never passed.
 - Output streams into a spill file when it exceeds 64 KiB. The result returned to the model is the full output when small; when large, a whole-line head (6000 chars) plus tail (4000 chars), plus line count, byte count, and the path of the full file under `tool-output/<session-id>/<toolCallId>.txt`.
 - Total captured output is capped at 512 KiB; past that the process keeps running but the file records where it stopped.
-- Every `bash` call goes through the approval gate unless `tools.bash.approval = "never"` or the exact command has a stored grant. `always` grants apply to that exact command string only.
+- Every `bash` call goes through the approval gate unless `tools.bash.approval = "never"`, the invocation uses `--yolo`, or a directory-scoped grant for `bash` exists for the workspace directory. An `always` grant covers `bash` in that workspace directory, not one command string (D45).
 
 ### 8.5 `skill_manage`
 
@@ -256,7 +265,7 @@ Memory writes apply immediately to files but become visible to the model only in
 ### 8.9 `schedule`
 
 - Actions:
-  - `{action: "create", name, cron, kind: "prompt"|"shell", payload, chat?}` — `cron` is a 5-field cron expression evaluated in `agent.timezone` (or the system zone). `chat` defaults to the current chat binding; for a CLI turn it defaults to `web:main` if configured, else the job is stored without a delivery chat and only runs. **Creation asks for approval in the originating chat (or web prompt)** showing name, cron, kind, and payload in full, unless an exact-payload grant exists (D27). On approve, the job is stored with `enabled = 1`, `next_run_at` computed; the tool returns the job id. On deny, nothing is stored.
+  - `{action: "create", name, cron, kind: "prompt"|"shell", payload, chat?}` — `cron` is a 5-field cron expression evaluated in `agent.timezone` (or the system zone). `chat` defaults to the current chat binding; for a CLI turn it defaults to `web:main` if configured, else the job is stored without a delivery chat and only runs. **Creation asks for approval in the originating chat (or web prompt)** showing name, cron, kind, and payload in full, unless a directory-scoped grant for `schedule` exists in this workspace (D45). On approve, the job is stored with `enabled = 1`, `next_run_at` computed; the tool returns the job id. On deny, nothing is stored.
   - `{action: "list"}` — jobs with id, name, cron, kind, enabled, next run, last run and status.
   - `{action: "remove", id}` — delete a job; no approval.
 - Job execution (section 12.4): prompt jobs run as a normal agent turn in their own session (`cron_<jobId>`, D25) and post their final text to the job's chat. Shell jobs run `/bin/bash -lc payload` in the workspace with the bash allowlist environment and `[cron] shell_timeout_seconds` (default 60, max 300), and post the captured output (capped like `bash`) to the chat.
@@ -374,7 +383,8 @@ Memory writes apply immediately to files but become visible to the model only in
 
 - Estimate: `ceil(chars / 4)` per text, plus 8 tokens per message for framing, plus tool schema JSON length / 4. Counts system prompt, skills block, rendered context, history, and the request.
 - After each provider response, compute `scale = reportedInputTokens / estimateForThatRequest` when input tokens were reported; clamp to `[0.5, 4]`. Budget decisions use `estimate * scale`. Scale is per session in memory; a restart starts at 1.
-- Budget = `agent.context_window * context.max_context_ratio` (default 0.80) minus `agent.max_output_tokens`. `context_window` is an explicit config number; dirness ships no model catalog.
+- Budget = `contextWindow * context.max_context_ratio` (default 0.80) minus `maxOutputTokens`, where both come from the active model's provider `/models` metadata (D56), not config. The runner resolves them at boot and on every model change; a provider that does not report both is an error, never a silent fallback.
+- The keep-window clamp (40% of the provider context window) uses the same derived number.
 
 ### 10.4 Compaction
 
@@ -400,7 +410,7 @@ interface Provider {
 }
 ```
 
-`StreamRequest`: `{model, system: string, messages: Message[], tools: ToolSchema[], maxOutputTokens}`.
+`StreamRequest`: `{model, system: string, messages: Message[], tools: ToolSchema[], maxOutputTokens, thinking?: "off"|"low"|"medium"|"high", sessionId?}`. `thinking` is present only when not `"off"` (D46).
 
 `ProviderEvent`:
 
@@ -418,6 +428,7 @@ The loop consumes only these events. Wire-format details stay inside the adapter
 - `POST <base_url>/chat/completions`, `Authorization: Bearer <key>`, body `{model, messages, tools, tool_choice:"auto", stream:true, max_tokens, stream_options:{include_usage:true}}`.
 - When the `base_url` host is `opencode.ai` or a subdomain, also send `x-opencode-session: <session id>` (a `oneshot_...` fallback when no session id is present); OpenCode rejects requests without it (D31).
 - System prompt as first `system` message; assistant tool calls as `tool_calls`; tool results as `role:"tool"` with `tool_call_id`.
+- When `thinking` is set (not `"off"`), the body carries `reasoning_effort: <level>`; when off or absent, the field is omitted (D46).
 - SSE parsing: `data: ` lines. Deltas carry `choices[0].delta.content` or `delta.tool_calls[]` (index, id, function.name, function.arguments fragments). Final chunk carries `finish_reason` and optionally `usage`.
 - Stop reason map: `stop`→`end_turn`, `tool_calls`→`tool_calls`, `length`→`length`, `content_filter`→`content_filter`.
 
@@ -426,8 +437,10 @@ The loop consumes only these events. Wire-format details stay inside the adapter
 - `POST <base_url>/messages`, headers `x-api-key`, `anthropic-version: 2023-06-01`, `content-type: application/json`. Body `{model, system:[{type:"text", text, cache_control?:{type:"ephemeral"}}], messages, tools, max_tokens, stream:true}`.
 - OpenCode hosts (`opencode.ai` or a subdomain) also get `x-opencode-session: <session id>` (D31).
 - System prompt is one text block with one `cache_control` breakpoint when `providers.<name>.prompt_cache` is true (default true).
+- When `thinking` is set (not `"off"`), the body carries `thinking: {type:"enabled", budget_tokens}` with budget `min({low:1024, medium:4096, high:8192}, max_tokens - 1024)` only when that budget is at least 1024; otherwise the field is omitted (D46). `thinking_delta` and `signature_delta` are stored (`thinking`, `thinkingSignature`) and a signed thinking block is replayed first in later assistant messages (D46).
 - Events map: `content_block_start` tool_use → `toolcall_start`; `content_block_delta` `text_delta` → `text_delta`, `input_json_delta` → `toolcall_delta`; `content_block_stop` → `toolcall_end`; `message_delta` stop_reason → finish; usage from `message_start` and `message_delta`.
 - Stop reason map: `end_turn`/`stop_sequence`→`end_turn`, `tool_use`→`tool_calls`, `max_tokens`→`length`, `refusal`→`content_filter`.
+- Model listing and limits: `GET <base>/models` with the profile's auth headers returns ids sorted/selected for `/model`; entries carrying `limit: { context, output }` (opencode) or common `context_length`/`max_output_tokens`/`max_completion_tokens` fields yield the active model's context window and output limit (D56). The active model's `max_tokens` is its provider output limit. The TUI/Telegram pickers reject a model whose entry lacks limits; direct `/model <name>`, `/config model`, and `/model` picker changes resolve limits before saving (D56).
 
 ### 11.4 Errors and retries
 
@@ -490,10 +503,11 @@ Tables (v1):
 
 ### 13.1 Approval gate
 
-- Applies to: every `bash` call (unless `tools.bash.approval = "never"` or an exact-command grant matches), `skill_manage` with `action:"delete"`, every `schedule` `create`, and every helper `bash` call in the parent turn.
-- A pending approval: `{id, sessionId, turnId, tool, args, createdAt, expiresAt}` stored in `approvals` with status `pending`. `args.command` (or schedule payload) is shown in full.
-- Delivery: Telegram message plus inline buttons (`Allow once`, `Always allow`, `Deny`); web `approval_request` event plus buttons; CLI prompt on stderr reading stdin. Approvals are serialized one at a time per turn; a queue of pending requests shows a count on the message.
-- Decision: `allow_once`, `always`, `deny`. `always` records a grant in `grants` keyed by tool + exact payload (`bash`: exact command; `schedule`: the full job spec) and skips future identical questions. Grants are listed and revoked by CLI.
+- Applies to: every `bash` call (unless `tools.bash.approval = "never"`, a `--yolo` invocation, or a directory-scoped grant matches), `skill_manage` with `action:"delete"`, every `schedule` `create`, and every helper `bash` call in the parent turn.
+- A pending approval: `{id, sessionId, turnId, tool, args, scope, createdAt, expiresAt}` stored in `approvals` with status `pending`. `args.command` (or schedule payload) is shown in full, together with `dir: <scope>` (the real workspace directory).
+- Delivery: Telegram message plus inline buttons (`Allow once`, `Always allow`, `Deny`; the message is edited to show the outcome once decided, D49); web `approval_request` event plus buttons; TUI numbered approval panel (1/2/3 immediate, arrows+Enter, y/a/n shortcuts, D55); CLI line prompt on stderr reading stdin. Approvals are serialized one at a time per turn; a queue of pending requests shows a count on the message. `/yolo` toggles the process-wide bypass live from TUI, line REPL, and Telegram (D55).
+- Decision: `allow_once`, `always`, `deny`. `always` records a directory-scoped grant in `grants` keyed by tool + the workspace directory real path (`bash`, `schedule`, `skill_manage`, helper `bash` all share the rule): every later call of that tool in that directory skips the question, while another workspace directory asks again (D45). Each pending approval gets a derived signal that aborts on timeout or turn abort so gateways clear their prompts. Grants are listed and revoked by CLI.
+- `--yolo` on `dirness`/`chat`/`run`/`serve` bypasses the gate entirely: no prompt, no pending row, no grant (D44).
 - Timeout `tools.approval_timeout_seconds` default 300. On timeout: deny. On process start: any `pending` row becomes `expired` and is treated as denied; the turn was already aborted with the process.
 - Denial/timeout/block is a `toolResult` with `isError: true`, so the model can adapt.
 
@@ -526,7 +540,7 @@ Tables (v1):
 
 One TOML file at `$DIRNESS_HOME/config.toml`, full shape in `config.example.toml`. Every key has a default; a missing file uses defaults and errors on the first turn if no provider is configured. Unknown keys are a startup error naming file and key. Values that look like secrets (prefix `sk-`, Telegram token shape, 40+ random chars) in a key that names a secret are rejected at load.
 
-Sections: `[agent]`, `[providers.<name>]`, `[context]`, `[memory]`, `[tools]`, `[tools.bash]`, `[skills]`, `[review]`, `[delegate]`, `[cron]`, `[extensions]`, `[storage]`, `[telegram]`, `[web]`, `[log]`.
+Sections: `[agent]`, `[providers.<name>]`, `[context]`, `[memory]`, `[tools]`, `[tools.bash]`, `[skills]`, `[review]`, `[delegate]`, `[cron]`, `[extensions]`, `[storage]`, `[telegram]`, `[web]`, `[log]`. `agent.thinking` is `off | low | medium | high` (default `off`, D46); live-editable settings are changed with `/config` (D47) and are limited to `agent.model`, `agent.thinking`, and `tools.bash.approval` (D56). `agent.context_window` and `agent.max_output_tokens` were removed from config (D56): model limits come from the provider's `/models` metadata, and those two legacy keys are accepted but ignored so existing configs keep loading.
 
 ## 15. Process model and operations
 
@@ -608,6 +622,7 @@ On the Pi, use an A1/A2 or high-endurance card rather than a bundled card; a USB
 - `bun build --compile --target=bun-linux-arm64` produces one binary that runs `dirness serve` on a Pi 4B under systemd.
 - Telegram: owner sends a message and gets a reply; `/new`, `/compact`, `/stop`, `/status`, `/skills`, `/approve`, `/deny`, `/learn` work; bash approval round trip works with buttons.
 - Web: five views work (Chat, Sessions, Skills, Memory, Usage); chat streams text and tool lines; approval buttons work; history reloads; skills and memory files are viewable; usage numbers show tokens.
+- Local TUI: bare `dirness` opens it on a terminal; the header shows model, model-derived context usage (`ctx used/window · auto budget` from the provider's `/models` limits), thinking level, workspace directory and session; the chat-style transcript has no `you:`/`dirness:` labels (user prompts right-aligned, assistant text and tool calls left-aligned); a turn streams and the footer shows tokens in/out, tok/s, and cache hit rate (`XX.X%`); approval panels use numbered 1/2/3 immediate keys, arrows + Enter, and y/a/n shortcuts (`a`/2 stores a directory grant); `/config` lists and changes live settings (model, thinking, bash approval) and saves them to config.toml; `/model` picker shows and applies each model's provider-reported limits live; `/yolo` toggles approval bypass live (off by default; also in Telegram); `--yolo` starts with approvals skipped.
 - Tools: the agent edits files with `read`/`write`/`edit`, runs commands with `bash` after approval, creates a skill with `skill_manage`, updates memory with `memory` and finds an old exchange with `memory search`, runs a helper with `delegate`, and schedules a prompt job and a shell job with `schedule`.
 - The combined review runs after a long-enough turn, updates skills and memory, and the next session sees the skill in the index and the memory in its context.
 - A long conversation compacts: a `compaction` entry exists, the next request starts from the summary plus the kept tail, and original entries remain in SQLite.

@@ -5,6 +5,7 @@ import type {
   SessionEntry,
   SessionSource,
   StoredMessage,
+  ThinkingLevel,
   ToolSchema,
   UserMessage,
 } from "../types.ts";
@@ -96,7 +97,7 @@ export function toProviderMessages(
       messages.push({ role: "user", text: renderUserText(message, source, timezone) });
     } else if (message.role === "assistant") {
       if (message.text === "" && message.toolCalls.length === 0) continue;
-      messages.push({
+      const assistant: ProviderMessage = {
         role: "assistant",
         text: message.text,
         toolCalls: message.toolCalls.map((call) => ({
@@ -104,7 +105,14 @@ export function toProviderMessages(
           name: call.name,
           arguments: call.rawArguments ?? JSON.stringify(call.arguments),
         })),
-      });
+      };
+      if (message.thinking !== undefined && message.thinking !== "") {
+        assistant.thinking = message.thinking;
+        if (message.thinkingSignature !== undefined && message.thinkingSignature !== "") {
+          assistant.thinkingSignature = message.thinkingSignature;
+        }
+      }
+      messages.push(assistant);
     } else {
       messages.push({
         role: "toolResult",
@@ -142,6 +150,7 @@ export interface BuildRequestInput {
   tools: readonly ToolSchema[];
   model: string;
   maxOutputTokens: number;
+  thinking?: ThinkingLevel;
   timezone?: string;
   compactionSummary?: string;
 }
@@ -151,7 +160,7 @@ export function buildRequest(input: BuildRequestInput): StreamRequest {
   if (input.compactionSummary !== undefined && input.compactionSummary !== "") {
     system += `\n\n## Earlier conversation summary\n\n${input.compactionSummary}`;
   }
-  return {
+  const request: StreamRequest = {
     model: input.model,
     system,
     messages: toProviderMessages(input.entries, input.session.source, input.timezone),
@@ -159,4 +168,6 @@ export function buildRequest(input: BuildRequestInput): StreamRequest {
     maxOutputTokens: input.maxOutputTokens,
     sessionId: input.session.id,
   };
+  if (input.thinking !== undefined && input.thinking !== "off") request.thinking = input.thinking;
+  return request;
 }

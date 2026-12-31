@@ -2,6 +2,7 @@ import type { Config } from "../config/types.ts";
 import { nowMs } from "../platform/clock.ts";
 import type { Logger } from "../platform/log.ts";
 import type { Db } from "../platform/sqlite.ts";
+import type { ModelLimits } from "../providers/model-limits.ts";
 import type { Provider, StreamRequest } from "../providers/types.ts";
 import { appendCompaction, getActiveBranch } from "../sessions/store.ts";
 import type {
@@ -88,12 +89,13 @@ export interface CompactionPlan {
 export function planCompaction(
   entries: SessionEntry[],
   config: Config,
+  limits: ModelLimits,
   source: SessionSource,
   timezone?: string,
 ): CompactionPlan | null {
   const messages = entries.filter((entry) => entry.type === "message");
   if (messages.length === 0) return null;
-  const budget = keepRecentBudgetTokens(config);
+  const budget = keepRecentBudgetTokens(config, limits);
   let keepStart = messages.length;
   let accumulated = 0;
   for (let i = messages.length - 1; i >= 0; i -= 1) {
@@ -114,6 +116,7 @@ export interface CompactSessionInput {
   db: Db;
   session: Session;
   config: Config;
+  limits: ModelLimits;
   provider: Provider;
   signal: AbortSignal;
   logger: Logger;
@@ -136,10 +139,10 @@ export interface CompactionResult {
  * entry. Originals stay in SQLite. On failure nothing is appended.
  */
 export async function compactSession(input: CompactSessionInput): Promise<CompactionResult> {
-  const { db, session, config, provider, signal, logger } = input;
+  const { db, session, config, limits, provider, signal, logger } = input;
   const clock = input.clock ?? nowMs;
   const branch = getActiveBranch(db, session.id);
-  const plan = planCompaction(branch.entries, config, session.source, config.agent.timezone);
+  const plan = planCompaction(branch.entries, config, limits, session.source, config.agent.timezone);
   if (plan === null) return { compacted: false, reason: "nothing older to summarize", called: false };
 
   const previous = branch.compaction?.data.summary;
@@ -150,10 +153,11 @@ export async function compactSession(input: CompactSessionInput): Promise<Compac
 
   const oldMessages = toProviderMessages(plan.toSummarize, session.source, config.agent.timezone);
   let transcript = renderTranscriptText(oldMessages);
+  const summaryOutputTokens = Math.min(config.context.summary_max_tokens, limits.maxOutputTokens);
   const maxInputTokens = Math.max(
     256,
-    Math.floor(config.agent.context_window * config.context.max_context_ratio) -
-      config.context.summary_max_tokens -
+    Math.floor(limits.contextWindow * config.context.max_context_ratio) -
+      summaryOutputTokens -
       estimateTextTokens(SUMMARIZE_SYSTEM_PROMPT) -
       64,
   );
@@ -167,7 +171,7 @@ export async function compactSession(input: CompactSessionInput): Promise<Compac
     system: SUMMARIZE_SYSTEM_PROMPT,
     messages: [{ role: "user", text: buildText(transcript) }],
     tools: [],
-    maxOutputTokens: config.context.summary_max_tokens,
+    maxOutputTokens: summaryOutputTokens,
     sessionId: session.id,
   };
 
@@ -219,6 +223,7 @@ export interface PrepareRequestInput {
   db: Db;
   session: Session;
   config: Config;
+  limits: ModelLimits;
   provider: Provider;
   signal: AbortSignal;
   logger: Logger;
@@ -252,7 +257,8 @@ function buildFor(
     systemPrompt: input.systemPrompt,
     tools: input.tools,
     model: input.config.agent.model,
-    maxOutputTokens: input.config.agent.max_output_tokens,
+    maxOutputTokens: input.limits.maxOutputTokens,
+    thinking: input.config.agent.thinking,
     timezone: input.config.agent.timezone,
     compactionSummary: summary,
   });
@@ -287,7 +293,7 @@ function dropOldestToFit(
  */
 export async function prepareRequest(input: PrepareRequestInput): Promise<PreparedRequest> {
   const { db, session, config, signal, logger } = input;
-  const budget = contextBudgetTokens(config);
+  const budget = contextBudgetTokens(config, input.limits);
   const scale = input.scale;
   const over = (request: StreamRequest): boolean => estimateRequestTokens(request) * scale > budget;
 
@@ -308,6 +314,7 @@ export async function prepareRequest(input: PrepareRequestInput): Promise<Prepar
     db,
     session,
     config,
+    limits: input.limits,
     provider: input.provider,
     signal,
     logger,

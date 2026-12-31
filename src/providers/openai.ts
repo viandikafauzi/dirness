@@ -85,6 +85,9 @@ function buildBody(request: StreamRequest): Record<string, unknown> {
     }));
     body.tool_choice = "auto";
   }
+  if (request.thinking !== undefined && request.thinking !== "off") {
+    body.reasoning_effort = request.thinking;
+  }
   return body;
 }
 

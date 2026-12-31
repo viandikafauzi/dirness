@@ -2,6 +2,9 @@
 
 export type StopReason = "end_turn" | "tool_calls" | "length" | "content_filter" | "error" | "aborted";
 
+/** Reasoning effort requested from the provider (`agent.thinking`). */
+export type ThinkingLevel = "off" | "low" | "medium" | "high";
+
 export interface ToolCall {
   id: string;
   name: string;
@@ -29,6 +32,8 @@ export interface AssistantMessage {
   role: "assistant";
   text: string;
   thinking?: string;
+  /** Anthropic signed thinking block signature; replayed with `thinking` when present. */
+  thinkingSignature?: string;
   toolCalls: ToolCall[];
   stopReason: StopReason;
   usage?: StreamUsage;

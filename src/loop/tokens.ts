@@ -1,4 +1,5 @@
 import type { Config } from "../config/types.ts";
+import type { ModelLimits } from "../providers/model-limits.ts";
 import type { ProviderMessage } from "../providers/types.ts";
 import type { ToolSchema } from "../types.ts";
 
@@ -43,13 +44,13 @@ export function estimateRequestTokens(request: EstimatableRequest): number {
 }
 
 /** Budget = context_window * max_context_ratio - max_output_tokens. */
-export function contextBudgetTokens(config: Config): number {
-  return Math.floor(config.agent.context_window * config.context.max_context_ratio) - config.agent.max_output_tokens;
+export function contextBudgetTokens(config: Config, limits: ModelLimits): number {
+  return Math.floor(limits.contextWindow * config.context.max_context_ratio) - limits.maxOutputTokens;
 }
 
 /** Keep-window for compaction: keep_recent_tokens clamped to 40% of the context window. */
-export function keepRecentBudgetTokens(config: Config): number {
-  return Math.min(config.context.keep_recent_tokens, Math.floor(config.agent.context_window * 0.4));
+export function keepRecentBudgetTokens(config: Config, limits: ModelLimits): number {
+  return Math.min(config.context.keep_recent_tokens, Math.floor(limits.contextWindow * 0.4));
 }
 
 /**

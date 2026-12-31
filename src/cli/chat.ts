@@ -3,29 +3,38 @@ import { ensureHomeDirs, resolveDirnessHome, resolvePaths } from "../config/home
 import { ConfigError, loadConfig } from "../config/load.ts";
 import { loadSecrets, SecretsError } from "../config/secrets.ts";
 import type { Config } from "../config/types.ts";
-import { executeSlashCommand, parseSlashInput, type CommandContext } from "../gateways/commands.ts";
+import { executeSlashCommand, parseSlashInput } from "../gateways/commands.ts";
 import type { TurnEvent } from "../loop/events.ts";
-import { TurnRunner } from "../loop/run-turn.ts";
 import { loadExtensions, type ExtensionHost } from "../extensions/loader.ts";
 import { createLogger } from "../platform/log.ts";
 import { closeDatabase, openDatabase, type Db } from "../platform/sqlite.ts";
 import { createLineReader, type LineReader } from "../platform/stdio.ts";
+import { isInteractiveTerminal } from "../platform/terminal.ts";
 import { createProviderForAgent } from "../providers/registry.ts";
+import { listAgentModels, type ProviderModelList } from "../providers/network.ts";
+import { ModelLimitsError, resolveListedModelLimits, type ModelLimits } from "../providers/model-limits.ts";
 import type { Provider } from "../providers/types.ts";
-import { getBinding, getSession, resolveBinding } from "../sessions/store.ts";
 import type { ApprovalAsk } from "../tools/approvals.ts";
 import type { CliIo } from "./io.ts";
 import { approvalPromptText, parseApprovalAnswer } from "./run.ts";
 import { reviewProviderFor, secretValuesFor } from "./runtime.ts";
+import { createChatRuntime } from "./chat-runtime.ts";
+import { runTui } from "./tui.ts";
 
 export interface ParsedChatArgs {
   session: string;
+  yolo?: boolean;
 }
 
 export function parseChatArgs(argv: string[]): { ok: true; value: ParsedChatArgs } | { ok: false; error: string } {
   let session = "chat";
+  let yolo = false;
   for (let i = 0; i < argv.length; i += 1) {
     const arg = argv[i] as string;
+    if (arg === "--yolo") {
+      yolo = true;
+      continue;
+    }
     if (arg === "--session") {
       const value = argv[i + 1];
       if (value === undefined || value.startsWith("--")) return { ok: false, error: "--session needs a value" };
@@ -42,7 +51,7 @@ export function parseChatArgs(argv: string[]): { ok: true; value: ParsedChatArgs
     if (arg.startsWith("--")) return { ok: false, error: `unknown option ${arg}` };
     return { ok: false, error: `unexpected argument ${arg}` };
   }
-  return { ok: true, value: { session } };
+  return { ok: true, value: { session, ...(yolo ? { yolo: true } : {}) } };
 }
 
 export interface ChatOptions {
@@ -65,6 +74,14 @@ export interface ChatOptions {
   secretValues?: string[];
   /** Loaded extensions; when omitted, runChat loads them from the extensions dir. */
   extensions?: ExtensionHost;
+  /** Skip every approval prompt (--yolo). */
+  yolo?: boolean;
+  /** Provider-reported limits for the active model. */
+  modelLimits?: ModelLimits;
+  /** Lazy limits lookup when boot did not fetch them. */
+  resolveModelLimits?: () => Promise<ModelLimits>;
+  /** Lists provider models (enables /model resolution). */
+  listModels?: () => Promise<ProviderModelList>;
 }
 
 /**
@@ -73,62 +90,41 @@ export interface ChatOptions {
  * lives for the whole chat process (frozen prompt, token scale, skills index).
  */
 export async function runChat(options: ChatOptions): Promise<number> {
-  const sessionName = options.session ?? "chat";
-  const bindingKey = `cli:${sessionName}`;
   const { db, config, paths, logger } = options;
-  const extensions =
-    options.extensions ??
-    (await loadExtensions({
-      dir: paths.extensionsDir,
-      enabled: config.extensions.enabled,
-      settings: config.extensions.settings,
-      logger,
-    }));
-  const runner = new TurnRunner({
+  const runtime = await createChatRuntime({
     db,
     config,
     paths,
     logger,
     provider: options.provider,
     ask: options.ask,
-    secretValues: options.secretValues,
-    reviewProvider: options.reviewProvider,
-    extensions,
+    ...(options.session === undefined ? {} : { session: options.session }),
+    ...(options.reviewProvider === undefined ? {} : { reviewProvider: options.reviewProvider }),
+    ...(options.secretValues === undefined ? {} : { secretValues: options.secretValues }),
+    ...(options.extensions === undefined ? {} : { extensions: options.extensions }),
+    ...(options.modelLimits === undefined ? {} : { modelLimits: options.modelLimits }),
+    ...(options.resolveModelLimits === undefined ? {} : { resolveModelLimits: options.resolveModelLimits }),
+    ...(options.listModels === undefined ? {} : { listModels: options.listModels }),
+    ...(options.yolo === true ? { yolo: true } : {}),
   });
 
   let activeController: AbortController | null = null;
-  const currentSessionId = (): string | undefined => {
-    const bound = getBinding(db, bindingKey);
-    if (bound === undefined) return undefined;
-    return getSession(db, bound)?.id;
-  };
-  const commandContext = (): CommandContext => ({
-    db,
-    config,
-    bindingKey,
-    sessionId: currentSessionId(),
-    skills: runner.skills,
-    stopActiveTurn: () => {
-      if (activeController === null || activeController.signal.aborted) return false;
-      activeController.abort();
-      return true;
-    },
-    compactNow: async (sessionId) => runner.compactNow(sessionId, new AbortController().signal),
-    extensionCommands: runner.extensionCommands,
-    turnActiveFor: (sessionId) => activeController !== null && currentSessionId() === sessionId,
-    turnInfo: () => ({ active: activeController !== null, queueLength: 0 }),
-    endSession: async (sessionId) => runner.emitSessionEnd(sessionId),
-  });
+  const commandContext = () =>
+    runtime.commandContext({
+      stopActiveTurn: () => {
+        if (activeController === null || activeController.signal.aborted) return false;
+        activeController.abort();
+        return true;
+      },
+      turnActiveFor: (sessionId) => activeController !== null && runtime.currentSessionId() === sessionId,
+      turnInfo: () => ({ active: activeController !== null, queueLength: 0 }),
+    });
 
   options.err(
-    `dirness chat · session ${bindingKey} · /help for commands · /exit or Ctrl+D to quit`,
+    `dirness chat · session ${runtime.bindingKey} · /help for commands · /exit or Ctrl+D to quit`,
   );
 
   const runTurn = async (text: string, forceReview: boolean): Promise<number> => {
-    const { session } = resolveBinding(db, bindingKey, "cli", {
-      model: config.agent.model,
-      provider: config.agent.provider,
-    });
     const controller = new AbortController();
     activeController = controller;
     let sawDelta = false;
@@ -152,26 +148,10 @@ export async function runChat(options: ChatOptions): Promise<number> {
     };
 
     try {
-      const result = await runner.run({
-        sessionId: session.id,
-        text,
-        signal: controller.signal,
-        emit,
-        forceReview,
-      });
+      const result = await runtime.runTurn({ text, signal: controller.signal, emit, forceReview });
       if (!sawDelta && result.text !== "") options.out(result.text);
       if (sawDelta && !streamedText.endsWith("\n")) options.raw("\n");
       if (result.error !== undefined) options.err(`dirness: ${result.error}`);
-      if (result.stopReason !== "error" && result.stopReason !== "aborted") {
-        try {
-          await runner.reviewIfDue(session.id, controller.signal, forceReview ? { force: true } : {});
-        } catch (error) {
-          logger.warn("review_failed", {
-            session: session.id,
-            error: error instanceof Error ? error.message : String(error),
-          });
-        }
-      }
       return result.stopReason === "error" || result.stopReason === "aborted" ? 1 : 0;
     } finally {
       activeController = null;
@@ -236,6 +216,26 @@ export async function cmdChat(argv: string[], io: CliIo = {}): Promise<number> {
       const provider = createProviderForAgent(config, store);
       const logger = createLogger({ level: config.log.level });
       const reviewProvider = reviewProviderFor(config, store, provider, logger);
+      const listModels = (): Promise<ProviderModelList> => listAgentModels(config, store);
+      const resolveLimits = async (): Promise<ModelLimits> =>
+        resolveListedModelLimits(config.agent.provider, config.agent.model, await listModels());
+      const interactive = io.readLine === undefined && isInteractiveTerminal();
+      if (interactive) {
+        const modelLimits = await resolveLimits();
+        return await runTui({
+          db,
+          config,
+          paths,
+          logger,
+          provider,
+          session: parsed.value.session,
+          reviewProvider,
+          secretValues: secretValuesFor(config, store),
+          listModels,
+          modelLimits,
+          ...(parsed.value.yolo === true ? { yolo: true } : {}),
+        });
+      }
       const ask: ApprovalAsk = async (request) =>
         parseApprovalAnswer(await readLine(approvalPromptText(request)));
       return await runChat({
@@ -252,12 +252,15 @@ export async function cmdChat(argv: string[], io: CliIo = {}): Promise<number> {
         session: parsed.value.session,
         reviewProvider,
         secretValues: secretValuesFor(config, store),
+        listModels,
+        resolveModelLimits: resolveLimits,
+        ...(parsed.value.yolo === true ? { yolo: true } : {}),
       });
     } finally {
       closeDatabase(db);
     }
   } catch (error) {
-    if (error instanceof ConfigError || error instanceof SecretsError) {
+    if (error instanceof ConfigError || error instanceof SecretsError || error instanceof ModelLimitsError) {
       err(`dirness chat: ${error.message}`);
       return 2;
     }

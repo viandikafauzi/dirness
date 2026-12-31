@@ -2,13 +2,13 @@
 <html lang="en">
 <head>
   <meta charset="utf-8" />
-  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
   <title>dirness</title>
   <link rel="stylesheet" href="/style.css" />
 </head>
 <body>
   <header class="topbar">
-    <span class="brand">dirness</span>
+    <span class="brand">dirness<span id="brand-version" class="brand-ver"></span></span>
     <nav id="tabs" aria-label="views">
       <button data-view="chat" class="tab active">Chat</button>
       <button data-view="sessions" class="tab">Sessions</button>
@@ -31,13 +31,28 @@
     </section>
 
     <section id="view-chat" class="view active">
+      <div id="status-card" class="status-card">
+        <div class="status-main">
+          <span id="status-model" class="status-model">loading…</span>
+          <span id="status-yolo" class="badge yolo hidden">YOLO</span>
+        </div>
+        <div class="status-chips">
+          <span id="status-context" class="chip">ctx …</span>
+          <span id="status-thinking" class="chip">think …</span>
+        </div>
+        <div class="status-meta">
+          <span id="status-workspace"></span>
+          <span id="status-session"></span>
+        </div>
+      </div>
       <div class="chat-bar">
         <select id="chat-session" aria-label="session"></select>
         <button id="new-session">New session</button>
       </div>
       <div id="messages" class="messages"></div>
+      <div id="turn-status" class="turn-status" aria-live="polite"></div>
       <form id="chat-form" class="composer">
-        <textarea id="chat-input" rows="2" placeholder="Message dirness"></textarea>
+        <textarea id="chat-input" rows="2" placeholder="Message dirness" autocapitalize="sentences"></textarea>
         <button type="submit" id="send-button">Send</button>
       </form>
     </section>

@@ -9,7 +9,15 @@ export type TurnEvent =
   | { type: "approval_request"; approvalId: string; tool: string; args: Record<string, unknown> }
   | { type: "approval_resolved"; approvalId: string; decision: ApprovalDecision }
   | { type: "tool_end"; toolCallId: string; isError: boolean; durationMs: number }
-  | { type: "turn_end"; stopReason: StopReason; usage: { inputTokens: number; outputTokens: number } }
+  | {
+      type: "turn_end";
+      stopReason: StopReason;
+      usage: { inputTokens: number; outputTokens: number; cacheReadTokens: number };
+      /** Provider streaming time that produced output (for tokens/s). */
+      generationMs: number;
+      /** Context estimate at turn end, when the session exists. */
+      context?: { usedTokens: number; budgetTokens: number; contextWindow: number };
+    }
   | { type: "error"; message: string };
 
 export type TurnEventSink = (event: TurnEvent) => void;

@@ -45,6 +45,33 @@ export interface SpawnResult {
   spawnError?: string;
 }
 
+export interface DetachedSpawnResult {
+  ok: boolean;
+  pid?: number;
+  error?: string;
+}
+
+/** Spawn a detached command with inherited stdout/stderr (used by serve restart). */
+export function spawnDetached(
+  command: string,
+  args: string[],
+  options: { cwd?: string; env?: NodeJS.ProcessEnv } = {},
+): DetachedSpawnResult {
+  try {
+    const child = spawn(command, args, {
+      ...(options.cwd === undefined ? {} : { cwd: options.cwd }),
+      ...(options.env === undefined ? {} : { env: options.env }),
+      stdio: ["ignore", "inherit", "inherit"],
+      detached: true,
+    });
+    child.on("error", () => undefined);
+    child.unref();
+    return { ok: true, ...(child.pid === undefined ? {} : { pid: child.pid }) };
+  } catch (error) {
+    return { ok: false, error: error instanceof Error ? error.message : String(error) };
+  }
+}
+
 export function runProcess(options: SpawnOptions): Promise<SpawnResult> {
   return new Promise((resolve) => {
     let child;

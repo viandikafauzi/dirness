@@ -16,6 +16,8 @@ export interface FakeResponse {
   /** Fixed usage, or computed from the request that was received. */
   usage?: StreamUsage | ((request: StreamRequest) => StreamUsage);
   errorMessage?: string;
+  /** Artificial delay before streaming chunks, for timing tests. */
+  delayMs?: number;
 }
 
 /** Scripted Provider: records every request and plays one queued response per call. */
@@ -48,6 +50,9 @@ export class FakeProvider implements Provider {
     const usage = typeof response.usage === "function" ? response.usage(request) : response.usage;
 
     yield { type: "start" };
+    if (response.delayMs !== undefined && response.delayMs > 0) {
+      await new Promise((resolve) => setTimeout(resolve, response.delayMs));
+    }
 
     const chunks = response.textChunks ?? (response.text !== undefined && response.text !== "" ? [response.text] : []);
     for (const chunk of chunks) {

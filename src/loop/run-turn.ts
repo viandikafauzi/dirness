@@ -5,8 +5,9 @@ import { isPathInside, joinPath, pathRelative, realPathOrNull, realPathSync } fr
 import type { Logger } from "../platform/log.ts";
 import { newId } from "../platform/random.ts";
 import type { Db } from "../platform/sqlite.ts";
+import { ModelLimitsError, type ModelLimits } from "../providers/model-limits.ts";
 import type { Provider, StreamRequest } from "../providers/types.ts";
-import { appendMessage, getSession } from "../sessions/store.ts";
+import { appendMessage, getActiveBranch, getSession } from "../sessions/store.ts";
 import { insertUsageRows, recordUsageRows, type UsageRecord } from "../sessions/usage.ts";
 import { MemoryStore, renderMemoryContext } from "../memory/files.ts";
 import { SkillDeltaLog } from "../skills/deltas.ts";
@@ -15,7 +16,7 @@ import { applySkillUsageEvents, SkillUsageTracker } from "../skills/usage.ts";
 import { runCombinedReview, type ReviewOutcome } from "../skills/review.ts";
 import { prepareRequest, compactSession } from "./compact.ts";
 import { runHelpers, type HelperRunDeps } from "./helpers.ts";
-import { estimateRequestTokens, TokenScale } from "./tokens.ts";
+import { contextBudgetTokens, estimateRequestTokens, TokenScale } from "./tokens.ts";
 import { ApprovalGate, type ApprovalAsk } from "../tools/approvals.ts";
 import { createCoreTools } from "../tools/core.ts";
 import { ReadTracker } from "../tools/read-tracker.ts";
@@ -34,7 +35,7 @@ import type {
   UserMessage,
 } from "../types.ts";
 import type { TurnEventSink } from "./events.ts";
-import { buildSystemPrompt } from "./request.ts";
+import { buildRequest, buildSystemPrompt } from "./request.ts";
 import { streamAssistant } from "./stream.ts";
 
 export interface TurnRunnerOptions {
@@ -54,6 +55,12 @@ export interface TurnRunnerOptions {
   onJobsChanged?: () => void;
   /** Tools, commands, hooks, and provider kinds registered by loaded extensions. */
   extensions?: ExtensionHost;
+  /** Provider-reported limits for the active model; derived, not config. */
+  modelLimits?: ModelLimits;
+  /** Resolve limits on first use when boot did not fetch them eagerly (line REPL). */
+  resolveModelLimits?: () => Promise<ModelLimits>;
+  /** Auto-approve every gated tool call (CLI --yolo); no pending rows or grants. */
+  yolo?: boolean;
   clock?: () => number;
   newId?: (prefix?: string) => string;
 }
@@ -76,6 +83,14 @@ export interface TurnUsage {
   cacheWriteTokens: number;
 }
 
+export interface ContextUsage {
+  /** Scaled estimate of the next request's prompt tokens (system + tools + active branch). */
+  usedTokens: number;
+  /** Auto-compaction threshold: floor(context_window * max_context_ratio) - max_output_tokens. */
+  budgetTokens: number;
+  contextWindow: number;
+}
+
 export interface TurnResult {
   turnId: string;
   sessionId: string;
@@ -83,6 +98,10 @@ export interface TurnResult {
   /** Final assistant text (the last assistant message's prose). */
   text: string;
   usage: TurnUsage;
+  /** Wall time spent in provider streaming calls that produced output (ms). */
+  generationMs: number;
+  /** Context estimate at turn end, when the session exists. */
+  context?: ContextUsage;
   error?: string;
 }
 
@@ -111,10 +130,10 @@ export class TurnRunner {
   private readonly tokenScale = new TokenScale();
   private readonly secretValues: string[];
   private readonly reviewProvider: Provider;
-  private readonly reviewModel: string;
-  private readonly reviewProviderName: string;
   private readonly reviewCounters = new Map<string, number>();
   private readonly reviewForced = new Set<string>();
+  private readonly resolveLimits: (() => Promise<ModelLimits>) | undefined;
+  private activeLimits: ModelLimits | null;
   /** Current main turn's usage sink, so helpers can join its batched metadata write. */
   private activeTurnUsage: {
     sessionId: string;
@@ -129,6 +148,11 @@ export class TurnRunner {
     this.paths = options.paths;
     this.logger = options.logger;
     this.provider = options.provider;
+    this.resolveLimits = options.resolveModelLimits;
+    this.activeLimits = options.modelLimits ?? null;
+    if (this.activeLimits === null && this.resolveLimits === undefined) {
+      throw new ModelLimitsError("model limits are required (pass modelLimits or resolveModelLimits)");
+    }
     this.clock = options.clock ?? nowMs;
     this.makeId = options.newId ?? newId;
     this.secretValues = options.secretValues ?? [];
@@ -157,6 +181,7 @@ export class TurnRunner {
     const helperDeps = (): HelperRunDeps => ({
       db: this.db,
       config: this.config,
+      modelLimits: this.modelLimits,
       paths: this.paths,
       logger: this.logger,
       provider: this.provider,
@@ -206,17 +231,12 @@ export class TurnRunner {
       db: options.db,
       timeoutMs: options.config.tools.approval_timeout_seconds * 1000,
       ask: options.ask,
+      ...(options.yolo === true ? { yolo: true } : {}),
       clock: this.clock,
       newId: this.makeId,
     });
     this.reads = new ReadTracker();
     this.reviewProvider = options.reviewProvider ?? options.provider;
-    this.reviewModel =
-      options.config.review.model.trim() !== "" ? options.config.review.model.trim() : options.config.agent.model;
-    this.reviewProviderName =
-      options.config.review.provider.trim() !== ""
-        ? options.config.review.provider.trim()
-        : options.config.agent.provider;
     this.systemPrompt = buildSystemPrompt({
       workspace: options.paths.workspaceDir,
       home: options.paths.home,
@@ -227,9 +247,46 @@ export class TurnRunner {
     });
   }
 
+  /** Current model limits; throws when no limits were loaded yet. */
+  get modelLimits(): ModelLimits {
+    if (this.activeLimits === null) {
+      throw new ModelLimitsError("model limits have not been loaded yet");
+    }
+    return this.activeLimits;
+  }
+
+  /** Apply limits for the newly selected model. */
+  setModelLimits(limits: ModelLimits): void {
+    this.activeLimits = limits;
+  }
+
+  /** Resolve limits once when boot deferred the lookup (line REPL). */
+  async ensureModelLimits(): Promise<ModelLimits> {
+    if (this.activeLimits === null) {
+      if (this.resolveLimits === undefined) {
+        throw new ModelLimitsError("model limits are not available");
+      }
+      this.activeLimits = await this.resolveLimits();
+    }
+    return this.activeLimits;
+  }
+
   /** Commands registered by extensions (name without slash -> command). */
   get extensionCommands(): ReadonlyMap<string, ExtCommand> {
     return this.extensions?.commands ?? NO_COMMANDS;
+  }
+
+  /** Live YOLO toggle state (approval bypass for this process). */
+  yoloEnabled(): boolean {
+    return this.approvals.yolo;
+  }
+
+  setYolo(enabled: boolean): void {
+    this.approvals.setYolo(enabled);
+  }
+
+  toggleYolo(): boolean {
+    return this.approvals.toggleYolo();
   }
 
   private toolHookCallbacks(): Pick<RunToolOptions, "beforeToolCall" | "afterToolCall"> {
@@ -286,6 +343,7 @@ export class TurnRunner {
   async run(input: RunTurnInput): Promise<TurnResult> {
     const session = getSession(this.db, input.sessionId);
     if (session === undefined) throw new Error(`session not found: ${input.sessionId}`);
+    await this.ensureModelLimits();
     if (!this.seenSessions.has(session.id)) {
       this.seenSessions.add(session.id);
       await this.notifyHook("sessionStart", { sessionId: session.id, source: session.source });
@@ -319,6 +377,7 @@ export class TurnRunner {
     let lastStop: StopReason = "end_turn";
     let finalText = "";
     let lastError: string | undefined;
+    let generationMs = 0;
     const usage: TurnUsage = { inputTokens: 0, outputTokens: 0, cacheReadTokens: 0, cacheWriteTokens: 0 };
     const usageRows: UsageRecord[] = [];
     this.activeTurnUsage = { sessionId: session.id, turnId, usageRows, usage };
@@ -343,6 +402,7 @@ export class TurnRunner {
         db: this.db,
         session,
         config: this.config,
+        limits: this.modelLimits,
         provider: this.provider,
         signal,
         logger: this.logger,
@@ -364,7 +424,9 @@ export class TurnRunner {
         model: request.model,
         messageCount: request.messages.length,
       });
+      const startedAt = this.clock();
       const assistant = await streamAssistant(this.provider, request, signal, emit);
+      const elapsedMs = Math.max(0, this.clock() - startedAt);
       await this.notifyHook("afterModelCall", {
         sessionId: session.id,
         turnId,
@@ -378,6 +440,7 @@ export class TurnRunner {
         usage.outputTokens += assistant.usage.outputTokens ?? 0;
         usage.cacheReadTokens += assistant.usage.cacheReadTokens ?? 0;
         usage.cacheWriteTokens += assistant.usage.cacheWriteTokens ?? 0;
+        if ((assistant.usage.outputTokens ?? 0) > 0 && elapsedMs > 0) generationMs += elapsedMs;
       }
       usageRows.push(usageRecord(assistant.usage));
       appendMessage(this.db, session.id, assistant);
@@ -470,6 +533,7 @@ export class TurnRunner {
                   turnId,
                   tool: approval.tool,
                   args: approval.args,
+                  scope: workspaceReal,
                   grantPayload: approval.grantPayload,
                   chatKey: input.chatKey,
                 },
@@ -513,10 +577,17 @@ export class TurnRunner {
       stopReason: lastStop,
       usage,
     });
+    const context = this.contextUsage(session.id);
     emit({
       type: "turn_end",
       stopReason: lastStop,
-      usage: { inputTokens: usage.inputTokens, outputTokens: usage.outputTokens },
+      usage: {
+        inputTokens: usage.inputTokens,
+        outputTokens: usage.outputTokens,
+        cacheReadTokens: usage.cacheReadTokens,
+      },
+      generationMs,
+      ...(context === null ? {} : { context }),
     });
     const result: TurnResult = {
       turnId,
@@ -524,9 +595,48 @@ export class TurnRunner {
       stopReason: lastStop,
       text: finalText,
       usage,
+      generationMs,
+      ...(context === null ? {} : { context }),
     };
     if (lastError !== undefined) result.error = lastError;
     return result;
+  }
+
+  /** Empty-session baseline for status views before any session exists. */
+  baseContextUsage(): ContextUsage {
+    const limits = this.modelLimits;
+    return {
+      usedTokens: 0,
+      budgetTokens: contextBudgetTokens(this.config, limits),
+      contextWindow: limits.contextWindow,
+    };
+  }
+
+  /** Estimated prompt tokens of the active branch (scaled like prepareRequest) vs the compaction budget. */
+  contextUsage(sessionId: string): ContextUsage | null {
+    const session = getSession(this.db, sessionId);
+    if (session === undefined) return null;
+    const limits = this.modelLimits;
+    const branch = getActiveBranch(this.db, session.id);
+    const request = buildRequest({
+      session,
+      entries: branch.entries,
+      systemPrompt: this.systemPrompt,
+      tools: this.registry.schemas(),
+      model: this.config.agent.model,
+      maxOutputTokens: limits.maxOutputTokens,
+      thinking: this.config.agent.thinking,
+      timezone: this.config.agent.timezone,
+      ...(branch.compaction?.data.summary === undefined
+        ? {}
+        : { compactionSummary: branch.compaction.data.summary }),
+    });
+    const usedTokens = Math.round(estimateRequestTokens(request) * this.tokenScale.scaleFor(session.id));
+    return {
+      usedTokens,
+      budgetTokens: contextBudgetTokens(this.config, limits),
+      contextWindow: limits.contextWindow,
+    };
   }
 
   /**
@@ -536,10 +646,12 @@ export class TurnRunner {
   async compactNow(sessionId: string, signal: AbortSignal): Promise<string> {
     const session = getSession(this.db, sessionId);
     if (session === undefined) throw new Error(`session not found: ${sessionId}`);
+    const limits = await this.ensureModelLimits();
     const outcome = await compactSession({
       db: this.db,
       session,
       config: this.config,
+      limits,
       provider: this.provider,
       signal,
       logger: this.logger,
@@ -583,13 +695,20 @@ export class TurnRunner {
     const due = forced || (this.config.review.enabled && counter >= this.config.review.after_tool_iterations);
     if (!due) return null;
     this.reviewForced.delete(sessionId);
+    const limits = await this.ensureModelLimits();
+    // Read model/provider from the live config so /config model changes apply.
+    const reviewModel =
+      this.config.review.model.trim() !== "" ? this.config.review.model.trim() : this.config.agent.model;
+    const reviewProviderName =
+      this.config.review.provider.trim() !== "" ? this.config.review.provider.trim() : this.config.agent.provider;
     const outcome = await runCombinedReview({
       db: this.db,
       session,
       config: this.config,
+      maxOutputTokens: limits.maxOutputTokens,
       provider: this.reviewProvider,
-      reviewModel: this.reviewModel,
-      reviewProviderName: this.reviewProviderName,
+      reviewModel,
+      reviewProviderName,
       skills: this.skills,
       memory: this.memory,
       deltas: this.skillDeltas,

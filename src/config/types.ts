@@ -1,3 +1,5 @@
+import type { ThinkingLevel } from "../types.ts";
+
 export type ApprovalMode = "always" | "never";
 export type SynchronousMode = "normal" | "full";
 export type LogLevel = "debug" | "info" | "warn" | "error";
@@ -7,8 +9,8 @@ export interface AgentConfig {
   timezone: string;
   provider: string;
   model: string;
-  context_window: number;
-  max_output_tokens: number;
+  /** Reasoning effort sent to the provider; "off" omits reasoning fields. */
+  thinking: ThinkingLevel;
   max_tool_iterations: number;
 }
 
@@ -128,8 +130,7 @@ export function createDefaultConfig(): Config {
       timezone: "",
       provider: "openrouter",
       model: "your-provider/your-model",
-      context_window: 128000,
-      max_output_tokens: 4096,
+      thinking: "off",
       max_tool_iterations: 50,
     },
     providers: {},

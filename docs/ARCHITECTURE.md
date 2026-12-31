@@ -42,15 +42,18 @@ src/
   config/
     load.ts                TOML load + validation + unknown-key errors
     secrets.ts             env then secrets.toml; 0600 check; redaction helpers
+    edit.ts                editable settings + setConfigValue (live + persist)
+    toml-edit.ts           line-based TOML value patcher (keeps comments)
   platform/                the only place importing Bun.* / node:*
     fs.ts                  read/write/rename, realpath, dirs, locks
     sqlite.ts              open, WAL pragmas, migrate, transaction helper
     sqlite/migrations/     001_init.sql, 002_...
     http.ts                Bun.serve wrapper, static assets
+    terminal.ts            raw mode, alternate screen, SIGWINCH, terminal size
     spawn.ts               /bin/bash -lc runner, process group kill, env allowlist
     timers.ts              one-shot timeout / interval helpers (auto-cleared)
     clock.ts               now(), timezone formatting
-    random.ts              ids
+    random.ts              ids, random tokens
   providers/
     types.ts               StreamRequest, ProviderEvent, Provider, StreamUsage
     openai.ts              OpenAI-compatible adapter (raw fetch, SSE)
@@ -58,6 +61,8 @@ src/
     sse.ts                 shared SSE line reader
     retry.ts               pre-delta retry policy
     registry.ts            kind -> provider factory; built-ins + extension kinds
+    network.ts             provider /models listing (ids + limits), doctor reachability
+    model-limits.ts        ModelLimits, resolve/lookup errors for the active model
   loop/
     run-turn.ts            runTurn(session, text, signal)
     request.ts             buildRequest(): system + active history + user context render
@@ -93,6 +98,9 @@ src/
     commands.ts            built-in slash commands shared by interfaces
   cli/
     run.ts chat.ts doctor.ts skills.ts sessions.ts grants.ts
+    chat-runtime.ts        shared TurnRunner/binding/turn wiring for line REPL + TUI
+    tui.ts tui-render.ts keys.ts tui-edit.ts   full-screen local TUI (state, renderer, keys/edit)
+    setup.ts               interactive serve onboarding (missing config/secrets)
   util/
     log.ts                 stderr lines ts level event k=v
     errors.ts ids.ts
@@ -122,7 +130,8 @@ interface UserMessage {
 interface AssistantMessage {
   role: "assistant";
   text: string;            // prose
-  thinking?: string;       // kept if the provider sends it; not replayed to a provider that rejects it
+  thinking?: string;       // kept if the provider sends it; replayed only as a signed Anthropic block
+  thinkingSignature?: string; // Anthropic signature for the thinking block
   toolCalls: ToolCall[];
   stopReason: "end_turn" | "tool_calls" | "length" | "content_filter" | "error" | "aborted";
   usage?: StreamUsage;
@@ -301,9 +310,9 @@ The review uses the agent's provider unless `review.provider`/`review.model` ove
 ## 10. Gateways
 
 - Telegram (`gateways/telegram.ts`): one poll loop with `getUpdates(offset, timeout=25)`, handling `message`, and `callback_query` for approval buttons. Sends typing every 4 s while a session has an active turn. Splits text under 4000 chars on newline boundaries. Parses built-in commands before the queue. Allowlist by `from.id`.
-- Web (`gateways/web.ts`): `Bun.serve` with static assets and `/api/*`. Bearer auth middleware. `POST /api/chat` enqueues a turn and streams `TurnEvent`s as NDJSON, keeping the HTTP response open until `turn_end`; approvals stay open as separate `POST /api/approvals/:id`. Read endpoints query SQLite directly. Usage is aggregated with SQL `GROUP BY` day/model.
-- CLI (`cli/run.ts`, `cli/chat.ts`): drive the same queue and TurnEvent stream; approval asks on stderr and reads one line from stdin.
-- All three go through `gateways/commands.ts` for `/new`, `/compact`, `/stop`, `/status`, `/skills`, `/learn`.
+- Web (`gateways/web.ts`): `Bun.serve` with static assets and `/api/*`. Bearer auth middleware. `POST /api/chat` enqueues a turn and streams `TurnEvent`s as NDJSON, keeping the HTTP response open until `turn_end`; approvals stay open as separate `POST /api/approvals/:id`. `GET /api/status` returns the TUI-equivalent header data and context estimate. Read endpoints query SQLite directly. Usage is aggregated with SQL `GROUP BY` day/model.
+- CLI (`cli/run.ts`, `cli/chat.ts`): drive the same queue and TurnEvent stream; approval asks on stderr and reads one line from stdin. On a TTY `dirness`/`dirness chat` runs the TUI (`cli/tui.ts` + `cli/tui-render.ts` + `cli/keys.ts`, sharing `cli/chat-runtime.ts` with the line REPL); when stdin or stdout is not a TTY the line REPL runs.
+- All three go through `gateways/commands.ts` for `/new`, `/compact`, `/model`, `/thinking`, `/reasoning`, `/stop`, `/status`, `/skills`, `/learn`, `/config`, `/yolo`, `/restart`, `/exit`, `/quit`, `/title`, `/help`.
 
 ## 11. Concurrency model
 
@@ -322,7 +331,14 @@ The review uses the agent's provider unless `review.provider`/`review.model` ove
 - No Bun, Node, or package manager needed on the Pi.
 - To update: replace the binary and `systemctl restart dirness` (no auto-update).
 
-## 13. Testing strategy
+## 13. TUI, approvals, and setup (D43–D49)
+
+- Approval requests carry the workspace `scope` (`realpath`). An `always` decision stores `(tool, scope)` in `grants`; `ApprovalGate` checks grants by that payload, so "Always allow" is per tool per workspace directory (bash, schedule create, skill delete, helper bash). `--yolo` short-circuits `request()` before any row/ask/grant. Each pending approval gets a derived `AbortSignal` that aborts on timeout and turn abort; the Telegram gateway uses it to edit its approval message (`editMessageText`, keyboard removed).
+- `cli/tui-render.ts` is pure and takes a `TuiView` (header, transcript blocks, input/cursor, status, approval, config rows, model rows/message); `cli/tui.ts` owns the state machine (key handling, FIFO turn queue, slash commands, approval, `/config` and `/model` pickers, exit drain) and is testable without streams. `/model` calls the injected `listModels` (provider `/models` via `providers/network.ts`); selecting a model applies its provider-reported limits through `TurnRunner.setModelLimits`. `platform/terminal.ts` is the only code touching raw mode/alternate screen/SIGWINCH.
+- `cli/setup.ts` runs inside `dirness serve` on a TTY (or `--setup`): fills missing provider key, generated web token, Telegram token (getMe) and allow_users (getUpdates discovery or typed id), writing `secrets.toml`/`config.toml` atomically at 0600. Non-TTY keeps exit 2 on missing gateway secrets.
+- `config/edit.ts` holds the `/config` settings (`agent.model`, `agent.thinking`, `tools.bash.approval`); `setConfigValue` validates, patches `config.toml` in place via `config/toml-edit.ts`, then mutates the live `Config` (the loop reads model/thinking/approval each turn; review model/provider also read live). Model limits (`context_window`/`max_output_tokens`) are not config: `startServe`, `cmdRun`, and the TUI resolve them from provider `/models` at boot; model changes resolve them before saving, and `TurnRunner` carries the live `ModelLimits` (D56).
+
+## 14. Testing strategy
 
 - `tests/fake-provider.ts` implements `Provider` with scripted turns and records every request it receives (so tests assert system prompt, tools, memory snapshot, message order).
 - `tests/temp-home.ts` creates a temp `DIRNESS_HOME` with config, `secrets.toml`, temp SQLite; deleted after.

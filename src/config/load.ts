@@ -94,12 +94,12 @@ class Validator {
     throw new ConfigError(`${this.file}: ${message}`);
   }
 
-  checkKeys(table: Table, allowed: readonly string[], prefix: string): void {
+  checkKeys(table: Table, allowed: readonly string[], prefix: string, ignored: readonly string[] = []): void {
     const allowedSet = new Set(allowed);
+    const ignoredSet = new Set(ignored);
     for (const key of Object.keys(table)) {
-      if (!allowedSet.has(key)) {
-        this.fail(`unknown key "${prefix === "" ? key : `${prefix}.${key}`}"`);
-      }
+      if (allowedSet.has(key) || ignoredSet.has(key)) continue;
+      this.fail(`unknown key "${prefix === "" ? key : `${prefix}.${key}`}"`);
     }
   }
 
@@ -235,16 +235,16 @@ function validateConfig(rootValue: unknown, file: string): Config {
     const t = v.section(root, "agent");
     v.checkKeys(
       t,
-      ["workspace", "timezone", "provider", "model", "context_window", "max_output_tokens", "max_tool_iterations"],
+      ["workspace", "timezone", "provider", "model", "thinking", "max_tool_iterations"],
       "agent",
+      ["context_window", "max_output_tokens"],
     );
     config.agent.workspace = v.str(t, "workspace", d.agent.workspace, "agent");
     config.agent.timezone = v.str(t, "timezone", d.agent.timezone, "agent");
     if (config.agent.timezone !== "") v.timeZone(config.agent.timezone, "agent.timezone");
     config.agent.provider = v.str(t, "provider", d.agent.provider, "agent");
     config.agent.model = v.str(t, "model", d.agent.model, "agent");
-    config.agent.context_window = v.int(t, "context_window", d.agent.context_window, "agent", { min: 1 });
-    config.agent.max_output_tokens = v.int(t, "max_output_tokens", d.agent.max_output_tokens, "agent", { min: 1 });
+    config.agent.thinking = v.enumStr(t, "thinking", d.agent.thinking, "agent", ["off", "low", "medium", "high"]);
     config.agent.max_tool_iterations = v.int(t, "max_tool_iterations", d.agent.max_tool_iterations, "agent", {
       min: 1,
     });

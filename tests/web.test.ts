@@ -3,6 +3,7 @@ import { mkdir, readFile } from "node:fs/promises";
 import { readFileSync } from "node:fs";
 import * as path from "node:path";
 import { formatDateKey, startOfZonedDay } from "../src/platform/clock.ts";
+import { contextBudgetTokens } from "../src/loop/tokens.ts";
 import { TurnService } from "../src/gateways/turn-service.ts";
 import { WebGateway } from "../src/gateways/web.ts";
 import { startServe } from "../src/serve.ts";
@@ -24,6 +25,7 @@ function makeWeb(
   options: {
     runner?: TurnRunner;
     now?: () => number;
+    yolo?: boolean;
   } = {},
 ): { gateway: WebGateway; service: TurnService; base: string } {
   const runner = options.runner ?? h.runner;
@@ -38,7 +40,9 @@ function makeWeb(
     paths: h.paths,
     hostname: "127.0.0.1",
     port: 0,
+    yoloEnabled: () => runner.yoloEnabled(),
     ...(options.now === undefined ? {} : { now: options.now }),
+    ...(options.yolo === true ? { yolo: true } : {}),
   };
   const gateway = new WebGateway(gatewayOptions);
   const port = gateway.start();
@@ -88,11 +92,32 @@ describe("web gateway", () => {
       const noAuth = await fetch(`${base}/api/sessions`);
       expect(noAuth.status).toBe(401);
       expect(await noAuth.json()).toEqual({ error: "unauthorized" });
+      const statusNoAuth = await fetch(`${base}/api/status`);
+      expect(statusNoAuth.status).toBe(401);
       const wrong = await fetch(`${base}/api/sessions`, { headers: { authorization: "Bearer wrong" } });
       expect(wrong.status).toBe(401);
       const good = await fetch(`${base}/api/sessions`, { headers: authHeaders() });
       expect(good.status).toBe(200);
       expect(await good.json()).toEqual({ sessions: [] });
+
+      const status = (await (
+        await fetch(`${base}/api/status`, { headers: authHeaders() })
+      ).json()) as Record<string, any>;
+      expect(status.provider).toBe(h.config.agent.provider);
+      expect(status.model).toBe(h.config.agent.model);
+      expect(status.thinking).toBe(h.config.agent.thinking);
+      expect(status.workspace).toBe(h.paths.workspaceDir);
+      expect(status.contextWindow).toBe(h.modelLimits.contextWindow);
+      expect(status.budgetTokens).toBe(contextBudgetTokens(h.config, h.modelLimits));
+      expect(status.context).toEqual({
+        usedTokens: 0,
+        budgetTokens: contextBudgetTokens(h.config, h.modelLimits),
+        contextWindow: h.modelLimits.contextWindow,
+      });
+      expect(status.sessionId).toBeNull();
+      expect(status.bindingSessionId).toBeNull();
+      expect(status.yolo).toBe(false);
+      expect(typeof status.version).toBe("string");
       gateway.stop();
     } finally {
       await h.cleanup();
@@ -134,8 +159,21 @@ describe("web gateway", () => {
       const deltas = events.filter((event) => event.type === "text_delta").map((event) => event.delta).join("");
       expect(deltas).toBe("all done");
       expect(events.at(-1)?.stopReason).toBe("end_turn");
-      expect(events.at(-1)?.usage).toEqual({ inputTokens: 0, outputTokens: 0 });
+      expect(events.at(-1)?.usage).toEqual({ inputTokens: 0, outputTokens: 0, cacheReadTokens: 0 });
+      const turnEnd = events.at(-1)!;
+      expect(typeof turnEnd.generationMs).toBe("number");
+      expect(turnEnd.context.contextWindow).toBe(h.modelLimits.contextWindow);
+      expect(turnEnd.context.budgetTokens).toBe(contextBudgetTokens(h.config, h.modelLimits));
+      expect(turnEnd.context.usedTokens).toBeGreaterThan(0);
       expect(await readFile(path.join(h.paths.workspaceDir, "web.txt"), "utf8")).toBe("web write\n");
+
+      const statusAfter = (await (
+        await fetch(`${base}/api/status?session=${encodeURIComponent(sessionId)}`, { headers: authHeaders() })
+      ).json()) as Record<string, any>;
+      expect(statusAfter.sessionId).toBe(sessionId);
+      expect(statusAfter.bindingSessionId).toBe(sessionId);
+      expect(statusAfter.context.budgetTokens).toBe(contextBudgetTokens(h.config, h.modelLimits));
+      expect(statusAfter.context.usedTokens).toBeGreaterThan(0);
 
       const list = (await (await fetch(`${base}/api/sessions`, { headers: authHeaders() })).json()) as {
         sessions: Array<Record<string, any>>;
@@ -197,6 +235,7 @@ describe("web gateway", () => {
           approvalSeen = true;
           expect(event.tool).toBe("bash");
           expect(event.args.command).toBe(`echo ok > ${file}`);
+          expect(typeof event.scope).toBe("string");
           const decisionResponse = await fetch(`${base}/api/approvals/${encodeURIComponent(event.approvalId)}`, {
             method: "POST",
             headers: authHeaders({ "content-type": "application/json" }),
@@ -390,6 +429,36 @@ describe("web gateway", () => {
     }
   });
 
+  test("status endpoint mirrors live model, thinking, context window, and yolo", async () => {
+    const h = await makeHarness();
+    try {
+      h.config.agent.model = "picked-model";
+      h.config.agent.thinking = "high";
+      h.runner.setModelLimits({ contextWindow: 1_000_000, maxOutputTokens: 384000 });
+      const { gateway, base } = makeWeb(h);
+      const readStatus = async (): Promise<Record<string, any>> =>
+        (await (await fetch(`${base}/api/status`, { headers: authHeaders() })).json()) as Record<string, any>;
+      const initial = await readStatus();
+      expect(initial.model).toBe("picked-model");
+      expect(initial.thinking).toBe("high");
+      expect(initial.contextWindow).toBe(1_000_000);
+      expect(initial.budgetTokens).toBe(contextBudgetTokens(h.config, h.runner.modelLimits));
+      expect(initial.context).toEqual({
+        usedTokens: 0,
+        budgetTokens: contextBudgetTokens(h.config, h.runner.modelLimits),
+        contextWindow: 1_000_000,
+      });
+      expect(initial.yolo).toBe(false);
+      h.runner.setYolo(true);
+      expect((await readStatus()).yolo).toBe(true);
+      h.runner.toggleYolo();
+      expect((await readStatus()).yolo).toBe(false);
+      gateway.stop();
+    } finally {
+      await h.cleanup();
+    }
+  });
+
   test("static page has five views and no external URLs", async () => {
     const index = readFileSync(new URL("../web/index.html", import.meta.url), "utf8");
     const app = readFileSync(new URL("../web/app.js", import.meta.url), "utf8");
@@ -405,6 +474,25 @@ describe("web gateway", () => {
     for (const label of ["Chat", "Sessions", "Skills", "Memory", "Usage"]) {
       expect(index).toContain(label);
     }
+    for (const id of [
+      "status-model",
+      "status-context",
+      "status-thinking",
+      "status-workspace",
+      "status-session",
+      "status-yolo",
+      "turn-status",
+    ]) {
+      expect(index).toContain(`id="${id}"`);
+    }
+    expect(app).toContain("/api/status");
+    expect(app).toContain("formatTokenCount");
+    expect(app).toContain("formatTps");
+    expect(app).toContain("formatCacheHitRate");
+    expect(app).toContain("tokens ");
+    expect(app).toContain("cache hit ");
+    expect(css).toContain("@media (max-width: 700px)");
+    expect(css).toContain("100dvh");
   });
 });
 
@@ -437,6 +525,7 @@ describe("serve with web gateway", () => {
         env: { DIRNESS_HOME: tmp.dir },
         out: (line) => lines.push(line),
         webPort: 0,
+        modelLimits: { contextWindow: 128000, maxOutputTokens: 4096 },
       });
       expect(handle.port).toBeGreaterThan(0);
       expect(handle.readyLine).toContain("web=on");

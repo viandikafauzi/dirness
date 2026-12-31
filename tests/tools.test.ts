@@ -1,11 +1,11 @@
 import { describe, expect, test } from "bun:test";
 import { realpathSync } from "node:fs";
-import { readFile, stat } from "node:fs/promises";
+import { mkdir, readFile, stat } from "node:fs/promises";
 import * as path from "node:path";
 import { loadEntries } from "../src/sessions/store.ts";
 import type { ApprovalAsk } from "../src/tools/approvals.ts";
 import type { ApprovalDecision, StoredMessage, ToolResultMessage } from "../src/types.ts";
-import { bindCliSession, makeHarness, type TestHarness } from "./harness.ts";
+import { bindCliSession, makeHarness, newRunner, type TestHarness } from "./harness.ts";
 import { writeFileAt } from "./helpers.ts";
 
 function toolResults(h: TestHarness, sessionId: string): ToolResultMessage[] {
@@ -143,7 +143,7 @@ describe("core tools", () => {
     }
   }, 15000);
 
-  test("bash approval: deny errors the call; an always grant skips the same command", async () => {
+  test("bash approval: deny errors the call; an always grant allows bash in this dir and asks again in another dir", async () => {
     const asked: string[] = [];
     const decisions: ApprovalDecision[] = ["deny", "always", "allow_once"];
     const ask: ApprovalAsk = async (request) => {
@@ -158,8 +158,6 @@ describe("core tools", () => {
         .enqueueText("after deny")
         .enqueueToolCalls([{ name: "bash", arguments: { command: "echo one" } }])
         .enqueueText("done one")
-        .enqueueToolCalls([{ name: "bash", arguments: { command: "echo one" } }])
-        .enqueueText("again one")
         .enqueueToolCalls([{ name: "bash", arguments: { command: "echo two" } }])
         .enqueueText("done two");
 
@@ -171,18 +169,67 @@ describe("core tools", () => {
 
       result = await h.runner.run({ sessionId, text: "t2", signal });
       expect(result.text).toBe("done one");
+      // Same directory: the "always" grant covers any bash command, so no prompt.
       result = await h.runner.run({ sessionId, text: "t3", signal });
-      expect(result.text).toBe("again one");
-      result = await h.runner.run({ sessionId, text: "t4", signal });
       expect(result.text).toBe("done two");
+      expect(asked).toEqual(["echo denied > denied.txt", "echo one"]);
 
-      expect(asked).toEqual(["echo denied > denied.txt", "echo one", "echo two"]);
       const grants = h.db.query("SELECT tool, payload FROM grants").all() as { tool: string; payload: string }[];
-      expect(grants).toContainEqual({ tool: "bash", payload: "echo one" });
+      expect(grants).toContainEqual({ tool: "bash", payload: realpathSync(h.paths.workspaceDir) });
+
+      // A different workspace directory asks again.
+      const otherDir = path.join(h.tmp.dir, "other-workspace");
+      await mkdir(otherDir);
+      const otherRunner = newRunner(h, { ask, paths: { ...h.paths, workspaceDir: otherDir } });
+      h.provider
+        .enqueueToolCalls([{ name: "bash", arguments: { command: "echo three" } }])
+        .enqueueText("done three");
+      result = await otherRunner.run({ sessionId, text: "t4", signal });
+      expect(result.text).toBe("done three");
+      expect(asked).toEqual(["echo denied > denied.txt", "echo one", "echo three"]);
+
       const approvals = h.db
         .query("SELECT status, decision FROM approvals ORDER BY rowid")
         .all() as { status: string; decision: string }[];
-      expect(approvals.map((row) => row.status)).toEqual(["denied", "approved", "approved"]);
+      expect(approvals).toEqual([
+        { status: "denied", decision: "deny" },
+        { status: "approved", decision: "always" },
+        { status: "approved", decision: "allow_once" },
+      ]);
+    } finally {
+      await h.cleanup();
+    }
+  });
+
+  test("yolo skips gated tools with no prompts, approval rows, or grants", async () => {
+    const asked: string[] = [];
+    const ask: ApprovalAsk = async (request) => {
+      asked.push(String(request.args.command));
+      return "deny";
+    };
+    const h = await makeHarness({ ask });
+    try {
+      const sessionId = bindCliSession(h);
+      const yoloRunner = newRunner(h, { ask, yolo: true });
+      h.provider
+        .enqueueToolCalls([
+          { name: "bash", arguments: { command: "echo yolo > yolo.txt" } },
+          {
+            name: "schedule",
+            arguments: { action: "create", name: "yolo-job", cron: "0 9 * * *", kind: "prompt", payload: "hi", chat: "tg:42" },
+          },
+        ])
+        .enqueueText("done yolo");
+      const result = await yoloRunner.run({ sessionId, text: "go", signal: new AbortController().signal });
+      expect(result.text).toBe("done yolo");
+      expect(asked).toEqual([]);
+      expect(await readFile(path.join(h.paths.workspaceDir, "yolo.txt"), "utf8")).toContain("yolo");
+      const approvals = h.db.query("SELECT count(*) AS n FROM approvals").get() as { n: number };
+      expect(approvals.n).toBe(0);
+      const grants = h.db.query("SELECT count(*) AS n FROM grants").get() as { n: number };
+      expect(grants.n).toBe(0);
+      const jobs = h.db.query("SELECT count(*) AS n FROM cron_jobs").get() as { n: number };
+      expect(jobs.n).toBe(1);
     } finally {
       await h.cleanup();
     }

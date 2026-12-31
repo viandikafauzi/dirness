@@ -1,7 +1,5 @@
 # AGENTS.md — rules for an agent working in dirness
 
-Written to be executed, not browsed. Follow it literally; Dika reviews the diff.
-
 ## Session start
 
 1. Read, in order: `docs/SPEC.md`, `docs/ARCHITECTURE.md`, `docs/DECISIONS.md` (through the last
@@ -19,7 +17,7 @@ Written to be executed, not browsed. Follow it literally; Dika reviews the diff.
   the secret NAME only. `doctor` and logs list names, never values.
 - No new dependency unless pure JS/TS, tiny, pinned exactly (`bun add -d --exact`). Zero runtime
   dependencies. No native build steps, no downloads at boot.
-- Do not expand scope silently. Ambiguity → ask Dika (`clarify`) with options and a recommended
+- Do not expand scope silently. Ambiguity → ask user (`clarify`) with options and a recommended
   default; then append the answer as the next `## Dnn` to `docs/DECISIONS.md` and patch the
   ambiguous sentence in `docs/SPEC.md`. Accepted decisions are never rewritten; supersede with a
   new entry. `docs/PLAN.md` acceptance checks must pass before the phase commit.
@@ -28,7 +26,7 @@ Written to be executed, not browsed. Follow it literally; Dika reviews the diff.
 
 ```bash
 export PATH="$HOME/.bun/bin:$PATH"   # Bun 1.5.0, pinned in .bun-version
-bun run check                        # tsc --noEmit + bun test (119 pass)
+bun run check                        # tsc --noEmit + bun test (178 pass)
 bun run build                        # arm64: bun build --compile --target=bun-linux-arm64 src/main.ts --outfile dist/dirness
 bun build --compile src/main.ts --outfile dist/dirness-host  # x86 dev smoke build; never shipped
 ./dist/dirness-host --version
@@ -60,16 +58,23 @@ sh install.sh --help                 # installer; the curl one-liner serves the 
 - `install.sh` — single-liner installer. `.github/workflows/release.yml` — tag-triggered release build
   and publish. `tests/install.test.ts` — installer behavior tests.
 
+- `src/config/` — `types.ts` (defaults), `load.ts` (strict validation), `secrets.ts`,
+  `home.ts`, `toml.ts`, `toml-edit.ts` (`patchTomlRaw`, line patcher preserving comments),
+  `edit.ts` (`EDITABLE_SETTINGS`, `setConfigValue` for `/config`), `edit-types.ts`.
 - `src/platform/` — the ONLY place importing `Bun.*` or `node:*` (fs, path, clock, log, timers,
-  spawn, stdio, sqlite, random, hash, `http.ts` for `Bun.serve` + embedded `web/` text assets).
-  Everything else imports our wrappers.
+  spawn, stdio, terminal (`openRawTerminal`, `terminalSize`, raw mode/alt screen/SIGWINCH),
+  sqlite, random (`newId`, `randomBytesBase64`), hash, `http.ts` for `Bun.serve` + embedded `web/`
+  text assets). Everything else imports our wrappers.
 - `src/types.ts` — shared message/session/tool shapes. `src/config/types.ts` — config shape + all
   defaults (`createDefaultConfig`); `config.example.toml` must load through the loader (tested).
 - `src/providers/` — wire adapters, registry, retry, errors, affinity, `network.ts` (doctor
   reachability + Telegram `getMe`); raw `fetch`, no SDKs.
-- `src/cli/` — `run.ts` (`runOneShot`, approval prompt helpers), `chat.ts` (`runChat`, `cmdChat`,
-  shared line REPL), `serve.ts` (`cmdServe` signal wait), `doctor.ts`, `skills.ts`, `memory.ts`,
-  `sessions.ts`, `grants.ts`, `runtime.ts` (`secretValuesFor`, `reviewProviderFor`), `io.ts`.
+- `src/cli/` — `run.ts` (`runOneShot`, approval prompt helpers), `chat.ts` (`runChat`, `cmdChat`;
+  TUI on a TTY, line REPL otherwise), `chat-runtime.ts` (shared `ChatRuntime`),
+  `tui.ts`/`tui-render.ts`/`keys.ts` (TUI state, pure renderer, key parser), `setup.ts`
+  (`ensureServeSetup` for interactive `serve`), `serve.ts` (`cmdServe`, `parseServeArgs`),
+  `doctor.ts`, `skills.ts`, `memory.ts`, `sessions.ts`, `grants.ts`, `runtime.ts`
+  (`secretValuesFor`, `reviewProviderFor`), `io.ts`.
 - `src/serve.ts` — `startServe` boot wiring: config/secrets/dirs/SQLite, expiry, logger,
   extensions, providers, `TurnRunner` + `TurnService`, scheduler, Telegram, web, ready line, stop.
 - `src/loop/` — `request.ts` (prompt + rendering + transcript text), `stream.ts` (event consumption),
@@ -127,8 +132,11 @@ sh install.sh --help                 # installer; the curl one-liner serves the 
   Extension tools (``ExtApi.tools``) may not register a core name (`CORE_TOOL_NAMES`), are
   appended after the core eight in schema order, and are never exposed to `delegate` helpers
   (helpers get only `read`/`write`/`edit`/`bash`).
-- `bash` needs `ctx.approve` when `config.tools.bash.approval === "always"`; its grant payload is
-  the exact command string (`approvalPayload`). Never bypass the gate.
+- `bash` needs `ctx.approve` when `config.tools.bash.approval === "always"`; the approval gate
+  passes `scope = realpath(workspace)` and an `always` decision stores a directory-scoped grant for
+  that tool in that workspace (D45; bash/schedule/skill delete/helper bash share the rule).
+  `--yolo` (`TurnRunner` option) short-circuits the gate with no rows or grants. Never bypass the
+  gate otherwise.
 
 ## Data / SQLite rules
 
@@ -167,6 +175,9 @@ sh install.sh --help                 # installer; the curl one-liner serves the 
   review attempt and after a successful `skill_manage`. Interfaces call `reviewIfDue` after
   delivering the reply (the CLI awaits it so a one-shot process does not lose the review).
 - Sequential tools. Every tool failure is a `toolResult` with `isError: true`.
+- `agent.thinking` (`off|low|medium|high`) rides `StreamRequest.thinking` only when not `off`:
+  OpenAI-compatible sends `reasoning_effort`, Anthropic sends enabled `thinking` with a clamped
+  `budget_tokens` (D46). Compaction and review calls omit it.
 - `length` stop fails all calls without running them and increments the iteration counter.
 - `max_tool_iterations` stores error results for the pending calls, then makes one tools-off status
   request, then stops.
@@ -196,7 +207,14 @@ sh install.sh --help                 # installer; the curl one-liner serves the 
 - Telegram: raw Bot API, private chats from `allow_users` only, plain chunked replies ≤4000 chars,
   typing every 4 s on `turn_start`..`turn_end`, inline approval buttons with exact labels
   (`Allow once`, `Always allow`, `Deny`), callback answers, shared slash commands + `/approve`
-  `/deny`. Never log or include the bot token in errors.
+  `/deny`; approval message shows `dir: <scope>` and is edited in place on decision/timeout/abort
+  (`editMessageText`, keyboard removed; D49). Never log or include the bot token in errors.
+- `dirness serve` on a TTY runs `ensureServeSetup` first: prompts only for missing provider key,
+  web token (generated), Telegram token (getMe) and `allow_users` (getUpdates or typed id), writing
+  config/secrets at 0600; `--setup` forces the Telegram prompt; non-TTY keeps exit 2 (D48).
+- Shared slash commands include `/config [key] [value]`: persists via `config.toml` patch (0600)
+  and mutates live config (model, context_window, max_output_tokens, thinking, bash approval; D47).
+  TUI `/config` opens the settings panel.
 - Web: static assets without auth; every `/api/*` route checks `Authorization: Bearer <token>`
   before routing. `POST /api/chat` streams NDJSON `TurnEvent` lines plus `approval_request` and
   stays open until `turn_end`; approvals wait for `POST /api/approvals/:id`. No web push delivery
@@ -216,9 +234,11 @@ sh install.sh --help                 # installer; the curl one-liner serves the 
   done on typecheck alone.
 - Fakes record what the loop sends (`FakeProvider.requests`); approvals via a fake `ApprovalAsk`;
   adapters, Telegram, web, and doctor network via local `Bun.serve` fixtures that capture
-  path/body/headers.
-- Store tests use real SQLite in temp homes; never mock the DB. `doctor` tests assert it creates
-  nothing and reports integrity/foreign keys/rows/size/skills/extensions/jobs.
+  path/body/headers. `tests/tui.test.ts` drives `TuiSession` with key chunks and captures rendered
+  frames (pure `renderTui` assertions too); `tests/setup.test.ts` drives `ensureServeSetup` against
+  a `getMe`/`getUpdates` fixture; `tests/config-edit.test.ts` covers the TOML patch and live
+  config/secrets writes. Store tests use real SQLite in temp homes; never mock the DB. `doctor` tests
+  assert it creates nothing and reports integrity/foreign keys/rows/size/skills/extensions/jobs.
 - Update this file and `docs/OPERATIONS.md` when commands/conventions change; update
   `docs/INSTALL.md` for deployment changes and append a `Dnn` for defaults.
 
