@@ -1,0 +1,89 @@
+# dirness — example config
+#
+# Copy to ~/.dirness/config.toml (mode 0600 recommended). Every value below is
+# the built-in default except where noted. Unknown keys are a startup error.
+#
+# No credential values belong in this file. A key that names a secret holds the
+# NAME of a secret: resolved from DIRNESS_SECRET_<NAME> in the environment,
+# then from ~/.dirness/secrets.toml.
+
+[agent]
+workspace = "~/.dirness/workspace"
+timezone = ""                    # "" = the system timezone; else an IANA name, e.g. "Asia/Jakarta"
+provider = "openrouter"          # a [providers.<name>] key
+model = "your-provider/your-model"
+context_window = 128000          # set to your model's window; dirness ships no catalog
+max_output_tokens = 4096
+max_tool_iterations = 50
+
+[providers.openrouter]
+kind = "openai"                  # openai | anthropic | a kind registered by an extension
+base_url = "https://openrouter.ai/api/v1"
+api_key = "openrouter"           # secret name, not the value
+
+[providers.anthropic]
+kind = "anthropic"
+base_url = "https://api.anthropic.com/v1"
+api_key = "anthropic"            # secret name
+prompt_cache = true              # one cache_control breakpoint on the system block
+
+[context]
+max_context_ratio = 0.80
+keep_recent_tokens = 16000
+tool_result_inline_chars = 20000
+summary_max_tokens = 800
+
+[memory]
+# Directory is fixed: $DIRNESS_HOME/memory (MEMORY.md, USER.md).
+max_chars_memory = 2200
+max_chars_user = 1375
+
+[tools]
+approval_timeout_seconds = 300
+
+[tools.bash]
+approval = "always"              # always | never
+timeout_seconds = 30
+max_timeout_seconds = 300
+max_output_bytes = 524288
+
+[skills]
+enabled = true
+description_max_chars = 60
+
+[review]
+enabled = true
+after_tool_iterations = 10
+max_input_chars = 60000
+provider = ""                    # "" = the agent's provider
+model = ""                       # "" = the agent's model
+allow_patch_user_skills = false
+
+[delegate]
+max_concurrent = 2
+max_tool_iterations = 20
+
+[cron]
+shell_timeout_seconds = 60
+max_shell_timeout_seconds = 300
+
+[extensions]
+enabled = true
+# Directory is fixed: $DIRNESS_HOME/extensions/<name>/index.ts
+# Per-extension options are passed to the extension as config.extensions.<name>:
+# [extensions.hello]
+# greeting = "hi"
+
+[telegram]
+enabled = true
+token = "telegram_bot"           # secret name
+allow_users = []                 # numeric Telegram user ids; empty accepts nobody
+
+[web]
+enabled = true
+bind = "127.0.0.1"
+port = 8787
+token = "web"                    # secret name
+
+[log]
+level = "info"

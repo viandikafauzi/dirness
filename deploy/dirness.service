@@ -1,0 +1,36 @@
+# dirness — systemd unit for a Raspberry Pi 4B.
+#
+# Install:
+#   sudo cp deploy/dirness.service /etc/systemd/system/dirness.service
+#   sudoedit /etc/systemd/system/dirness.service    # change /home/pi and User= to your account
+#   sudo systemctl daemon-reload
+#   sudo systemctl enable --now dirness
+#   journalctl -u dirness -f
+#
+# No Bun or Node install is needed on the Pi: only the compiled arm64 binary.
+
+[Unit]
+Description=dirness personal agent
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=pi
+WorkingDirectory=/home/pi
+ExecStart=/home/pi/.local/bin/dirness serve
+Environment=DIRNESS_HOME=/home/pi/.dirness
+Restart=on-failure
+RestartSec=2
+TimeoutStopSec=10
+NoNewPrivileges=true
+PrivateTmp=true
+StandardOutput=journal
+StandardError=journal
+
+# Optional, tune only after measuring (docs/SPEC.md section 16):
+# MemoryHigh=128M
+# MemoryMax=192M
+
+[Install]
+WantedBy=multi-user.target
